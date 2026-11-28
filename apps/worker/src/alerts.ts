@@ -357,7 +357,10 @@ export async function sourceLateness(env: Env, now: number): Promise<SourceLaten
  * Undefined when every source is on time.
  */
 export async function lateAlert(env: Env, now: number): Promise<Alert | undefined> {
-	const states = await sourceLateness(env, now);
+	return alertForLateness(await sourceLateness(env, now), now);
+}
+
+function alertForLateness(states: SourceLateness[], now: number): Alert | undefined {
 	const late = states.filter(({ late: isLate }) => isLate).map(({ source }) => source);
 	if (late.length === 0) return undefined;
 	const items = states.map(({ source, label, detail }) => ({
@@ -392,12 +395,7 @@ const RETRY_MS = 3 * 24 * HOUR_MS;
  */
 export async function checkBackups(env: Env, now: number, send: typeof fetch = fetch) {
 	const states = await sourceLateness(env, now);
-	try {
-		await reportLate(env, states);
-	} catch {
-		// Reporting is beside the check. A row that was queued stays unsent for the next one.
-	}
-	const late = await lateAlert(env, now);
+	const late = alertForLateness(states, now);
 	if (late) await recordAlert(env.CATALOG, late, now);
 	const due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
 	const errors: string[] = [];
@@ -409,6 +407,11 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 			await markAlertFailed(env.CATALOG, alert.key, message);
 			errors.push(`${alert.key}: ${message}`);
 		}
+	}
+	try {
+		await reportLate(env, states);
+	} catch {
+		// Reporting is beside the check. A row that was queued stays unsent for the next one.
 	}
 	if (errors.length > 0) throw new Error(`Alerts weren't sent. ${errors.join(" ")}`);
 	return { late: late !== undefined, sent: due.length };

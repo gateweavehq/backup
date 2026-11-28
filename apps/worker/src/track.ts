@@ -67,6 +67,8 @@ interface DesiredSignal {
 
 const ERROR_LENGTH = 1000;
 const BODY_LENGTH = 4000;
+const SEND_TIMEOUT_MS = 10_000;
+const SEND_LEASE_MS = 60_000;
 
 function keyOf(kind: TrackSignalKind, source: string): string {
 	return `${kind}:${source}`;
@@ -76,37 +78,22 @@ function iso(at: number): string {
 	return new Date(at).toISOString();
 }
 
-async function existing(db: D1Database, keys: string[]): Promise<Map<string, TrackSignal>> {
-	const found = new Map<string, TrackSignal>();
-	for (const key of keys) {
-		const row = await db
-			.prepare("SELECT * FROM track_signal WHERE key = ?1")
-			.bind(key)
-			.first<TrackSignal>();
-		if (row) found.set(key, row);
-	}
-	return found;
-}
-
 /**
  * Records the signals a result implies. A success writes nothing until its problem was open, so
  * setting reporting up on a healthy deployment does not fill Track with cleared signals.
  */
 async function queueSignals(db: D1Database, desired: DesiredSignal[], at: number): Promise<number> {
-	const keys = desired.map(({ kind, source }) => keyOf(kind, source));
-	const known = await existing(db, keys);
 	let queued = 0;
 	for (const signal of desired) {
 		const key = keyOf(signal.kind, signal.source);
-		const before = known.get(key);
-		if (signal.state === "cleared" && before?.state !== "open") continue;
-		if (signal.state === "open" && before?.state === "open") continue;
-		await db
+		const result = await db
 			.prepare(
 				`INSERT INTO track_signal (key, source, kind, state, title, body, changed_at)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+				SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+				WHERE ?4 = 'open' OR EXISTS (SELECT 1 FROM track_signal WHERE key = ?1 AND state = 'open')
 				ON CONFLICT (key) DO UPDATE SET state = excluded.state, title = excluded.title,
-				body = excluded.body, changed_at = excluded.changed_at, sent_at = NULL, error = NULL`,
+				body = excluded.body, changed_at = MAX(track_signal.changed_at + 1, excluded.changed_at),
+				sent_at = NULL, error = NULL WHERE track_signal.state <> excluded.state`,
 			)
 			.bind(
 				key,
@@ -118,7 +105,7 @@ async function queueSignals(db: D1Database, desired: DesiredSignal[], at: number
 				at,
 			)
 			.run();
-		queued += 1;
+		queued += result.meta.changes;
 	}
 	return queued;
 }
@@ -188,9 +175,13 @@ export async function queueLateSignals(
 }
 
 /** The rows waiting to go to Track, oldest first. */
-export async function unsentTrackSignals(db: D1Database): Promise<TrackSignal[]> {
+async function unsentTrackSignals(db: D1Database): Promise<TrackSignal[]> {
 	const { results } = await db
-		.prepare("SELECT * FROM track_signal WHERE sent_at IS NULL ORDER BY changed_at, key LIMIT 20")
+		.prepare(
+			`SELECT * FROM track_signal WHERE sent_at IS NULL AND (sending_until IS NULL OR sending_until <= ?1)
+			ORDER BY changed_at, key LIMIT 20`,
+		)
+		.bind(Date.now())
 		.all<TrackSignal>();
 	return results;
 }
@@ -223,13 +214,13 @@ async function postEvent(
 		},
 		body: JSON.stringify(eventFor(row)),
 		redirect: "manual",
-		signal: AbortSignal.timeout(10_000),
+		signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
 	}).catch(() => undefined);
 	if (!response) throw new Error("Track answered nothing.");
 	if (!response.ok) throw new Error(`Track answered ${response.status}.`);
 }
 
-/** Sends what is queued, recording each failure without Track's answer or the key. Never throws. */
+/** Sends what is queued, recording delivery failures without Track's answer or the key. */
 export async function sendTrackSignals(
 	env: TrackEnv,
 	send: typeof fetch = fetch,
@@ -244,21 +235,37 @@ export async function sendTrackSignals(
 	let sent = 0;
 	let failed = 0;
 	for (const row of await unsentTrackSignals(env.CATALOG)) {
+		const now = Date.now();
+		const lease = now + SEND_LEASE_MS;
+		const claim = await env.CATALOG.prepare(
+			`UPDATE track_signal SET sending_until = ?4 WHERE key = ?1 AND changed_at = ?2
+			AND sent_at IS NULL AND (sending_until IS NULL OR sending_until <= ?3)`,
+		)
+			.bind(row.key, row.changed_at, now, lease)
+			.run();
+		if (claim.meta.changes === 0) continue;
+
+		let sentAt: number | null = null;
+		let deliveryError: string | null = null;
 		try {
 			await postEvent(settings, row, send);
-			await env.CATALOG.prepare("UPDATE track_signal SET sent_at = ?2, error = NULL WHERE key = ?1")
-				.bind(row.key, Date.now())
-				.run();
+			sentAt = Date.now();
 			sent += 1;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Track wasn't reached.";
-			await env.CATALOG.prepare(
-				"UPDATE track_signal SET error = ?2 WHERE key = ?1 AND sent_at IS NULL",
-			)
-				.bind(row.key, message.slice(0, ERROR_LENGTH))
-				.run();
+			deliveryError = message.slice(0, ERROR_LENGTH);
 			failed += 1;
 		}
+		// A new state may have arrived while the request was in flight. Release this row for
+		// delivery without acknowledging any state other than the one that was sent.
+		await env.CATALOG.prepare(
+			`UPDATE track_signal SET sending_until = NULL,
+			sent_at = CASE WHEN changed_at = ?2 THEN ?3 ELSE sent_at END,
+			error = CASE WHEN changed_at = ?2 THEN ?4 ELSE error END
+			WHERE key = ?1 AND sending_until = ?5`,
+		)
+			.bind(row.key, row.changed_at, sentAt, deliveryError, lease)
+			.run();
 	}
 	return { sent, failed };
 }

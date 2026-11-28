@@ -9,6 +9,7 @@ CREATE TABLE track_signal (
 	body TEXT,
 	changed_at INTEGER NOT NULL,
 	sent_at INTEGER,
+	sending_until INTEGER,
 	error TEXT
 );
 

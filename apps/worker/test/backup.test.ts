@@ -2038,6 +2038,39 @@ describe("Track signals", () => {
 		expect(row?.error).not.toContain("private answer body");
 	});
 
+	it("keeps a recovery queued while an older signal is sending", async () => {
+		const at = Date.parse("2026-11-28T11:00:00.000Z");
+		await queueRunSignals(env.CATALOG, [{ source: "app", status: "failed" }], at);
+		const started = Promise.withResolvers<void>();
+		const acknowledge = Promise.withResolvers<void>();
+		const sent: string[] = [];
+		const send = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const event = JSON.parse(String(init?.body)) as { state: string };
+			sent.push(event.state);
+			if (event.state === "open") {
+				started.resolve();
+				await acknowledge.promise;
+			}
+			return new Response(null, { status: 200 });
+		}) as typeof fetch;
+
+		const sending = sendTrackSignals(settings, send);
+		await started.promise;
+		try {
+			await queueRunSignals(env.CATALOG, [{ source: "app", status: "ok" }], at);
+			await sendTrackSignals(settings, send);
+		} finally {
+			acknowledge.resolve();
+		}
+		await sending;
+		expect(sent).toEqual(["open"]);
+		expect(await signals()).toEqual([
+			expect.objectContaining({ state: "cleared", changed_at: at + 1, sent_at: null }),
+		]);
+		await sendTrackSignals(settings, send);
+		expect(sent).toEqual(["open", "cleared"]);
+	});
+
 	it("open and clear late-backup signals from the daily check's states", async () => {
 		const at = Date.parse("2026-11-28T12:00:00.000Z");
 		expect(

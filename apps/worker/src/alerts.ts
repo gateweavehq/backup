@@ -9,6 +9,7 @@ import {
 	unsentAlerts,
 } from "./catalog";
 import { parseSources } from "./sources";
+import { reportLate } from "./track";
 import type { SourceResult } from "./workflow";
 
 /**
@@ -301,6 +302,54 @@ const LATE_MS = 26 * HOUR_MS;
  */
 const STUCK_MS = 5 * HOUR_MS;
 
+export interface SourceLateness {
+	source: string;
+	late: boolean;
+	label: string;
+	detail: string;
+}
+
+/** How each source stands for the daily check, with the words its alert and Track signal use. */
+export async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> {
+	const states: SourceLateness[] = [];
+	for (const { name: source } of parseSources(env.SOURCES)) {
+		const run = await newestRun(env.CATALOG, source);
+		if (!run) {
+			states.push({
+				source,
+				late: true,
+				label: "Never ran",
+				detail: "No backup has started yet.",
+			});
+			continue;
+		}
+		const started = when(run.startedAt);
+		if (run.status === "running" && run.startedAt < now - STUCK_MS) {
+			states.push({
+				source,
+				late: true,
+				label: "Stuck",
+				detail: `The backup that started ${started} hasn't ended.`,
+			});
+		} else if (run.startedAt < now - LATE_MS) {
+			states.push({
+				source,
+				late: true,
+				label: "Late",
+				detail: `No backup has started since ${started}.`,
+			});
+		} else {
+			states.push({
+				source,
+				late: false,
+				label: "On time",
+				detail: `Last started ${started}.`,
+			});
+		}
+	}
+	return states;
+}
+
 /**
  * The alert for backups that didn't happen: a source whose newest run started over LATE_MS ago,
  * or that has none, or whose newest run has been going for over STUCK_MS. A run that fails sends
@@ -308,34 +357,15 @@ const STUCK_MS = 5 * HOUR_MS;
  * Undefined when every source is on time.
  */
 export async function lateAlert(env: Env, now: number): Promise<Alert | undefined> {
-	const items: AlertItem[] = [];
-	const late: string[] = [];
-	for (const { name: source } of parseSources(env.SOURCES)) {
-		const run = await newestRun(env.CATALOG, source);
-		if (!run) {
-			late.push(source);
-			items.push({
-				source,
-				label: "Never ran",
-				tone: "late",
-				detail: "No backup has started yet.",
-			});
-			continue;
-		}
-		const started = when(run.startedAt);
-		if (run.status === "running" && run.startedAt < now - STUCK_MS) {
-			late.push(source);
-			const detail = `The backup that started ${started} hasn't ended.`;
-			items.push({ source, label: "Stuck", tone: "late", detail });
-		} else if (run.startedAt < now - LATE_MS) {
-			late.push(source);
-			const detail = `No backup has started since ${started}.`;
-			items.push({ source, label: "Late", tone: "late", detail });
-		} else {
-			items.push({ source, label: "On time", tone: "good", detail: `Last started ${started}.` });
-		}
-	}
+	const states = await sourceLateness(env, now);
+	const late = states.filter(({ late: isLate }) => isLate).map(({ source }) => source);
 	if (late.length === 0) return undefined;
+	const items = states.map(({ source, label, detail }) => ({
+		source,
+		label,
+		tone: label === "On time" ? ("good" as const) : ("late" as const),
+		detail,
+	}));
 	const day = new Date(now).toISOString().slice(0, 10);
 	return compose(`late:${day}`, {
 		tone: "late",
@@ -361,6 +391,12 @@ const RETRY_MS = 3 * 24 * HOUR_MS;
  * Throws when one doesn't go, so the cron's run shows as failed.
  */
 export async function checkBackups(env: Env, now: number, send: typeof fetch = fetch) {
+	const states = await sourceLateness(env, now);
+	try {
+		await reportLate(env, states);
+	} catch {
+		// Reporting is beside the check. A row that was queued stays unsent for the next one.
+	}
 	const late = await lateAlert(env, now);
 	if (late) await recordAlert(env.CATALOG, late, now);
 	const due = await unsentAlerts(env.CATALOG, now - RETRY_MS);

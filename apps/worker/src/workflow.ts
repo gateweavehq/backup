@@ -64,6 +64,7 @@ import {
 	type R2Source,
 	type Source,
 } from "./sources";
+import { reportRun } from "./track";
 
 /** A manual run may name its sources; a scheduled one backs up all of them. */
 export interface BackupParams {
@@ -168,6 +169,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const force = event.payload?.test === true;
 		for (const source of sources) {
 			results.push(await this.#backUp(event.instanceId, source, step, force));
+		}
+		try {
+			await step.do("track: report", ALERT, () => reportRun(this.env, results));
+		} catch {
+			// Reporting is beside the backup. A row that was queued stays unsent for the morning check.
 		}
 		const failed = results.filter((r) => r.status === "failed").map((r) => r.source);
 		const untested = results.filter((r) => r.test === "failed").map((r) => r.source);

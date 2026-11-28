@@ -158,7 +158,11 @@ is at this section's end.
   (`run:<instance>` or `late:<day>`) before it is sent and marked when it has gone, so a retried step
   doesn't send it twice. One that can't be sent stays there with why, the run ends as it would have,
   and the morning check tries it again for three days. Its text names sources, snapshots and steps,
-  never data, like the catalog's errors. Opening a Track issue can come through the webhook.
+  never data, like the catalog's errors. Opening a Track issue can come through the webhook. When
+  `TRACK_EVENTS_URL` and `TRACK_EVENTS_KEY` are set, the same failures also go to Track as source
+  events: one signal per source and kind (`backup-failed`, `restore-test-failed`, `backup-late`),
+  cleared by the next success. The catalog's `track_signal` table holds what is queued or sent, and
+  the events quote no rows, secrets or answers from Track.
 - **Not built:** KV sources; a page that shows the catalog, so the Worker answers no requests and
   the catalog is read with Wrangler; an MCP server for agents to list and check backups; and a
   Deploy to Cloudflare button, since the Worker's configuration is in `apps/worker` and names its

@@ -1,6 +1,10 @@
 // The settings a deployment may leave out, which `wrangler types` can't see: secrets it doesn't
 // require, and the EMAIL binding, which only a deployment that sends email alerts has.
 interface AlertEnv {
+	/** Track's events endpoint for Backup's source, such as https://track.example.com/api/events. */
+	TRACK_EVENTS_URL?: string;
+	/** The source key Track made for Backup. A secret. */
+	TRACK_EVENTS_KEY?: string;
 	/** Where email alerts go: one address or several, separated by commas. A secret. */
 	ALERT_TO?: string;
 	/** An https address that alerts are posted to, signed as Standard Webhooks signs them. */

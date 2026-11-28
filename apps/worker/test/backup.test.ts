@@ -51,6 +51,15 @@ import {
 import { releaseLock, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
 import { testerFor, testInterval } from "../src/restore-test";
+import {
+	eventFor,
+	queueLateSignals,
+	queueRunSignals,
+	reportRun,
+	sendTrackSignals,
+	type TrackSignal,
+	trackOf,
+} from "../src/track";
 import type { BackupParams } from "../src/workflow";
 import { type Backup as ExampleBackup, refusal } from "./example-app";
 import exampleSource from "./example-app.ts?raw";
@@ -85,6 +94,7 @@ beforeEach(async () => {
 		env.CATALOG.prepare("DELETE FROM restore_test"),
 		env.CATALOG.prepare("DELETE FROM alert"),
 		env.CATALOG.prepare("DELETE FROM copy"),
+		env.CATALOG.prepare("DELETE FROM track_signal"),
 	]);
 	await offsite("/__reset", "");
 	for (const bucket of [env.VAULT, env.FILES]) {
@@ -1916,6 +1926,172 @@ describe("alerts", () => {
 		await startedRun("files", 6 * HOUR, "ok");
 		expect(await checkBackups(env, Date.now())).toEqual({ late: false, sent: 0 });
 		expect(await alerts()).toEqual([]);
+	});
+});
+
+describe("Track signals", () => {
+	const key = `gws_${"a".repeat(43)}`;
+	const settings = {
+		CATALOG: env.CATALOG,
+		TRACK_EVENTS_URL: "https://track.example/api/events",
+		TRACK_EVENTS_KEY: key,
+	};
+
+	async function signals(): Promise<TrackSignal[]> {
+		return (await env.CATALOG.prepare("SELECT * FROM track_signal ORDER BY key").all<TrackSignal>())
+			.results;
+	}
+
+	it("change nothing while the settings are unset", async () => {
+		expect(trackOf({ CATALOG: env.CATALOG })).toBeUndefined();
+		await reportRun({ CATALOG: env.CATALOG }, [{ source: "app", status: "failed" }]);
+		expect(await sendTrackSignals({ CATALOG: env.CATALOG })).toEqual({ sent: 0, failed: 0 });
+		expect(await signals()).toEqual([]);
+	});
+
+	it("open once per source and kind, then clear on the next success", async () => {
+		const at = Date.parse("2026-11-28T10:00:00.000Z");
+		const failed = [
+			{ source: "app", status: "failed" as const },
+			{ source: "objects", status: "ok" as const, test: "failed" as const, snapshot: "s1" },
+		];
+		expect(await queueRunSignals(env.CATALOG, failed, at)).toBe(2);
+		expect(await queueRunSignals(env.CATALOG, failed, at + 1000)).toBe(0);
+		expect(await signals()).toEqual([
+			expect.objectContaining({
+				key: "backup-failed:app",
+				state: "open",
+				title: "Backup of app failed",
+			}),
+			expect.objectContaining({
+				key: "restore-test-failed:objects",
+				state: "open",
+				title: "Restore test of objects failed",
+			}),
+		]);
+
+		const requests: Request[] = [];
+		const send = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			requests.push(new Request(input, init));
+			return new Response(null, { status: 200 });
+		}) as typeof fetch;
+		expect(await sendTrackSignals(settings, send)).toEqual({ sent: 2, failed: 0 });
+
+		expect(
+			await queueRunSignals(
+				env.CATALOG,
+				[
+					{ source: "app", status: "ok" },
+					{ source: "objects", status: "ok", test: "passed", snapshot: "s2" },
+				],
+				at + 2000,
+			),
+		).toBe(2);
+		expect(await sendTrackSignals(settings, send)).toEqual({ sent: 2, failed: 0 });
+		const bodies = await Promise.all(
+			requests.map(async (request) => JSON.parse(await request.text())),
+		);
+		expect(bodies.map((body) => [body.key, body.state])).toEqual([
+			["backup-failed:app", "open"],
+			["restore-test-failed:objects", "open"],
+			["backup-failed:app", "cleared"],
+			["restore-test-failed:objects", "cleared"],
+		]);
+	});
+
+	it("send no row content or secret, and never quote Track's answer", async () => {
+		const secretSentinel = "whsec_private-row-content-sentinel";
+		const at = Date.parse("2026-11-28T11:00:00.000Z");
+		await queueRunSignals(
+			env.CATALOG,
+			[
+				{
+					source: "app",
+					status: "failed",
+					error: `failing statement held ${secretSentinel}`,
+				},
+			],
+			at,
+		);
+		const requests: Request[] = [];
+		const send = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			requests.push(new Request(input, init));
+			return new Response("private answer body", { status: 500 });
+		}) as typeof fetch;
+		expect(await sendTrackSignals(settings, send)).toEqual({ sent: 0, failed: 1 });
+		const [request] = requests;
+		if (!request) throw new Error("Track wasn't called.");
+		expect(request.headers.get("authorization")).toBe(`Bearer ${key}`);
+		const body = await request.text();
+		expect(body).not.toContain(key);
+		expect(body).not.toContain(secretSentinel);
+		expect(JSON.parse(body)).toMatchObject({
+			key: "backup-failed:app",
+			kind: "alert",
+			state: "open",
+			severity: "high",
+			type: "backup-failed",
+			subject: "app",
+		});
+		const [row] = await signals();
+		expect(row?.error).toBe("Track answered 500.");
+		expect(row?.error).not.toContain("private answer body");
+	});
+
+	it("keeps a recovery queued while an older signal is sending", async () => {
+		const at = Date.parse("2026-11-28T11:00:00.000Z");
+		await queueRunSignals(env.CATALOG, [{ source: "app", status: "failed" }], at);
+		const started = Promise.withResolvers<void>();
+		const acknowledge = Promise.withResolvers<void>();
+		const sent: string[] = [];
+		const send = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const event = JSON.parse(String(init?.body)) as { state: string };
+			sent.push(event.state);
+			if (event.state === "open") {
+				started.resolve();
+				await acknowledge.promise;
+			}
+			return new Response(null, { status: 200 });
+		}) as typeof fetch;
+
+		const sending = sendTrackSignals(settings, send);
+		await started.promise;
+		try {
+			await queueRunSignals(env.CATALOG, [{ source: "app", status: "ok" }], at);
+			await sendTrackSignals(settings, send);
+		} finally {
+			acknowledge.resolve();
+		}
+		await sending;
+		expect(sent).toEqual(["open"]);
+		expect(await signals()).toEqual([
+			expect.objectContaining({ state: "cleared", changed_at: at + 1, sent_at: null }),
+		]);
+		await sendTrackSignals(settings, send);
+		expect(sent).toEqual(["open", "cleared"]);
+	});
+
+	it("open and clear late-backup signals from the daily check's states", async () => {
+		const at = Date.parse("2026-11-28T12:00:00.000Z");
+		expect(
+			await queueLateSignals(
+				env.CATALOG,
+				[{ source: "app", late: true, detail: "No backup has started yet." }],
+				at,
+			),
+		).toBe(1);
+		expect(eventFor((await signals())[0] as TrackSignal)).toMatchObject({
+			key: "backup-late:app",
+			state: "open",
+			severity: "medium",
+			title: "Backup of app is late",
+		});
+		expect(await queueRunSignals(env.CATALOG, [{ source: "app", status: "ok" }], at + 1000)).toBe(
+			1,
+		);
+		expect(await signals()).toEqual([
+			expect.objectContaining({ key: "backup-late:app", state: "cleared", sent_at: null }),
+		]);
 	});
 });
 

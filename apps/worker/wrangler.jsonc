@@ -75,6 +75,9 @@
 		// sends from. Where they go is the secret ALERT_TO. Empty sends none: see docs/deploy.md,
 		// which also has alerts by webhook.
 		"ALERT_FROM": "",
+		// Track's events endpoint for Backup's source, when it reports there. Its key is the secret
+		// TRACK_EVENTS_KEY; empty sends no events: docs/deploy.md.
+		"TRACK_EVENTS_URL": "",
 		// A copy outside Cloudflare, at an S3-compatible bucket elsewhere, as s3://<bucket>/<folder>.
 		// Each run sends it what is new, and the copy keeps RETENTION on its own. Empty makes none.
 		// The bucket's endpoint goes in COPY_ENDPOINT, the region it signs for in COPY_REGION, and a
@@ -187,6 +190,7 @@
 				"RESTORE_TEST_DAYS": "30",
 				"JURISDICTION": "eu",
 				"ALERT_FROM": "Gateweave Backup <backup@gateweave.com>",
+				"TRACK_EVENTS_URL": "",
 				// The copy outside Cloudflare is a setting, and which provider holds this deployment's
 				// is its operator's to choose, not this file's.
 				"COPY_TO": "",

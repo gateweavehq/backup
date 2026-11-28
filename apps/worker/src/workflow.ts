@@ -64,6 +64,7 @@ import {
 	type R2Source,
 	type Source,
 } from "./sources";
+import { reportRun } from "./track";
 
 /** A manual run may name its sources; a scheduled one backs up all of them. */
 export interface BackupParams {
@@ -182,6 +183,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const asked = event.payload?.alert === true;
 		if (problems.length > 0 || asked || results.some((r) => r.consistencyWarning)) {
 			await this.#alert(() => runAlert(event.instanceId, results, asked, new Date()), step);
+		}
+		try {
+			await step.do("track: report", ALERT, () => reportRun(this.env, results));
+		} catch {
+			// A queued signal stays unsent for the morning check if Track reporting fails.
 		}
 		// A run that made every snapshot but couldn't restore one shows as failed too.
 		if (problems.length > 0) throw new Error(`${problems.join(" ")} The catalog says why.`);

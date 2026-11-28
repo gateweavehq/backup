@@ -193,10 +193,10 @@ its `error`, and the daily check sends it again for three days.
 
 Backup can also report into Track's sources and signals: one signal per source and kind for a
 failed backup, a failed restore test and a late backup, cleared by the next success. Connect a
-`backup` source in Track, then copy its events endpoint and key into two secrets:
+`backup` source in Track, put its events endpoint in `TRACK_EVENTS_URL` in `wrangler.jsonc`, and
+its key into the `TRACK_EVENTS_KEY` secret:
 
 ```sh
-npx wrangler secret put TRACK_EVENTS_URL   # https://track.example.com/api/events
 npx wrangler secret put TRACK_EVENTS_KEY   # the source key, gws_...
 ```
 

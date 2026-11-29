@@ -4,6 +4,7 @@ declare namespace Cloudflare {
 		SOURCE_DB: D1Database;
 		RESTORE_DB: D1Database;
 		FILES: R2Bucket;
+		CACHE: KVNamespace;
 		TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
 		APP_SEED: {
 			add(name: string, statements: string[]): Promise<void>;

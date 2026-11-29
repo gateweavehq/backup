@@ -1,7 +1,7 @@
 # Architecture
 
 Gateweave Backup keeps copies of what an app on Cloudflare stores (D1 databases, Durable Objects'
-SQLite and R2 buckets today; KV is not built) somewhere a mistake or a bad deploy can't reach,
+SQLite, R2 buckets and KV namespaces) somewhere a mistake or a bad deploy can't reach,
 and, when a bucket at another provider is set, somewhere a lost account can't either. It encrypts
 them before they leave, keeps them under a retention policy, and tests that they restore.
 
@@ -70,7 +70,7 @@ the same account.
 ### Worker
 
 [deploy.md](deploy.md) says how to set it up. Today it backs up D1, an app's Durable Objects
-through its `Backup` entrypoint, and R2 buckets, into one R2 bucket, with the catalog, the lock and
+through its `Backup` entrypoint, R2 buckets and KV namespaces, into one R2 bucket, with the catalog, the lock and
 retention, and copies them to a bucket at another provider when one is set. What it doesn't have
 is at this section's end.
 
@@ -78,7 +78,7 @@ is at this section's end.
   data and the key never pass through Gateweave. A hosted version would hold a token for every
   customer's account. That makes it a target, so it comes later, if at all.
 - **Sources through bindings,** not API tokens: a D1 binding per database, an R2 binding per bucket,
-  and a service binding to the `Backup` entrypoint of an app whose Durable Objects hold its data.
+  a KV binding per namespace, and a service binding to the `Backup` entrypoint of an app whose Durable Objects hold its data.
   Track, Agents and Mail each offer one, and [app-entrypoint.md](app-entrypoint.md) says how
   another app does.
 - **An app's objects through the app.** A Worker can't open another Worker's Durable Objects, so
@@ -99,6 +99,12 @@ is at this section's end.
   step, streamed into chunks, each at `files/<key>`, and the commit adds `bucket.json`, which lists
   every object with its metadata. One deleted after it was listed is left out. A newest snapshot
   that doesn't open is no help, so then every object is read again.
+- **A namespace makes one snapshot too.** A step lists 200 keys with their expirations and metadata,
+  and the next goes on from KV's cursor. Values are read five keys to a step: KV has no version or
+  point-in-time read, so there is nothing safe to reuse from the snapshot before, and a namespace
+  that is being written is copied as it answers rather than at one moment. Each value goes at
+  `files/<key>`, and the commit adds `kv.json`, which lists every key with its expiration and
+  metadata. One deleted after it was listed is left out.
 - **Cloudflare Workflows** run each backup, one source after another: start, lock, back up, record,
   prune, test when due, copy when set, finish. Steps are durable and retried, so a run that stops resumes at the step it was on,
   and a failed source doesn't stop the others. The Workflow's own `schedules` start a run each night;
@@ -125,7 +131,7 @@ is at this section's end.
   table against the dump, and rolls the rows back. A snapshot of an app's objects is tested a dump
   at a time, each into an empty database. A bucket's has no dump: each object's file is read
   through, a chunk at a time, and checked, and `bucket.json` must list exactly the files there are,
-  at their sizes. It runs after the prune and under the lock, so
+  at their sizes. A namespace's snapshot is checked the same way against `kv.json`. It runs after the prune and under the lock, so
   it also proves the prune kept what the snapshot needs. A failed test fails the run but keeps the
   backup, and the catalog says why.
 - **A restore test keeps no copy.** Only the empty tables are ever committed, and they are deleted
@@ -163,7 +169,7 @@ is at this section's end.
   events: one signal per source and kind (`backup-failed`, `restore-test-failed`, `backup-late`),
   cleared by the next success. The catalog's `track_signal` table holds what is queued or sent, and
   the events quote no rows, secrets or answers from Track.
-- **Not built:** KV sources; a page that shows the catalog, so the Worker answers no requests and
+- **Not built:** a page that shows the catalog, so the Worker answers no requests and
   the catalog is read with Wrangler; an MCP server for agents to list and check backups; and a
   Deploy to Cloudflare button, since the Worker's configuration is in `apps/worker` and names its
   sources by hand. [deploy.md](deploy.md#what-it-cant-do-yet) has the limits of what is built.

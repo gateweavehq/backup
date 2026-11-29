@@ -57,11 +57,12 @@
 	"vars": {
 		// What to back up. Each D1 source needs a binding of its own in `d1_databases`, an app's
 		// Durable Objects a service binding to its Backup entrypoint in `services`, an R2 bucket a
-		// binding in `r2_buckets`, and each a name that never changes: it is the repository's folder
-		// in the bucket. For example:
+		// binding in `r2_buckets`, a KV namespace one in `kv_namespaces`, and each a name that never
+		// changes: it is the repository's folder in the bucket. For example:
 		// [{ "name": "shop", "kind": "d1", "binding": "SHOP_DB" },
 		//  { "name": "shop-carts", "kind": "do", "binding": "SHOP_APP" },
-		//  { "name": "shop-files", "kind": "r2", "binding": "SHOP_FILES" }]
+		//  { "name": "shop-files", "kind": "r2", "binding": "SHOP_FILES" },
+		//  { "name": "shop-cache", "kind": "kv", "binding": "SHOP_CACHE" }]
 		"SOURCES": [],
 		// The newest snapshot, then one a day for 7 days, a week for 4 weeks, a month for 12 months.
 		"RETENTION": "1l 7d 4w 12m",

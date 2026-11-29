@@ -5,7 +5,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 ## The project
 
 Gateweave Backup makes scheduled, encrypted backups of Cloudflare data (D1, Durable Objects'
-SQLite and R2; KV is not built), can keep a copy outside Cloudflare, and tests its restores. Read
+SQLite, R2 and KV), can keep a copy outside Cloudflare, and tests its restores. Read
 [docs/architecture.md](docs/architecture.md) first, [docs/format.md](docs/format.md) before
 touching anything that reads or writes a repository, and
 [docs/app-entrypoint.md](docs/app-entrypoint.md) before changing what an app's `Backup`

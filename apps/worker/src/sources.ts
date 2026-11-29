@@ -22,15 +22,23 @@ export interface R2Source {
 	binding: string;
 }
 
-export type Source = D1Source | ObjectsSource | R2Source;
+/** A KV namespace's keys, with their expirations and metadata, read through its binding. */
+export interface KvSource {
+	name: string;
+	kind: "kv";
+	binding: string;
+}
 
-const KINDS = ["d1", "do", "r2"] as const;
+export type Source = D1Source | ObjectsSource | R2Source | KvSource;
+
+const KINDS = ["d1", "do", "r2", "kv"] as const;
 
 /** What a source's binding is, said when it is missing. */
 const BINDINGS: Record<Source["kind"], string> = {
 	d1: "D1 binding",
 	do: "service binding to the app's Backup entrypoint",
 	r2: "R2 bucket binding",
+	kv: "KV namespace binding",
 };
 
 /** A mistake in the Worker's settings. Retrying doesn't fix it. */

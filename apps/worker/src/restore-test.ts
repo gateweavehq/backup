@@ -116,15 +116,22 @@ export class RestoreTest extends DurableObject<Env> {
 			}
 			try {
 				// Verify the snapshot and collect its schema information before inserting any rows.
-				const plan = await planRestore(readDumpLines(repo.readCheckedFile(entry)));
+				const plan = await planRestore(readDumpLines(repo.readCheckedFile(entry))).catch(
+					async (error: unknown) => {
+						// On a format error, verify the whole file to distinguish it from corruption.
+						if (error instanceof DumpError) await repo.checkFile(entry);
+						throw error;
+					},
+				);
 				result.size += entry.size;
 				if (loaded > 0) await this.ctx.storage.deleteAll();
 				// Every chunk is authenticated again while the restore transaction reads it.
 				const statements = restoreSqlStream(readDumpLines(repo.readFile(entry)), plan);
 				try {
 					await this.#load(statements, plan.summary);
-				} finally {
-					await statements.return(undefined);
+				} catch (error) {
+					await statements.return(undefined).catch(() => {});
+					throw error;
 				}
 				loaded++;
 				result.tables += plan.summary.tables.length;

@@ -391,7 +391,7 @@ export class Repository {
 		}
 	}
 
-	/** A file's chunks as they come, then a check of the whole against its size and SHA-256. */
+	/** Authenticates chunks individually. The whole-file size and SHA-256 are checked at EOF. */
 	async *readCheckedFile(entry: FileEntry): AsyncGenerator<Uint8Array<ArrayBuffer>> {
 		const hash = new Sha256();
 		let size = 0;

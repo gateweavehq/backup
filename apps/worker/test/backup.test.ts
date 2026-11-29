@@ -1447,6 +1447,18 @@ describe("restore tests", () => {
 		expect(await testerTables("cut")).toEqual([]);
 	});
 
+	it("reports an invalid file hash before a dump format error", async () => {
+		const source = "wrong-hash";
+		const repo = await Repository.init(new R2Store(env.VAULT, `${source}/`), env.BACKUP_KEY);
+		const { entry } = await repo.writeFile("database.jsonl", utf8("{\n"));
+		const snapshot = await repo.commit({ kind: "d1", name: source }, [
+			{ ...entry, sha256: "0".repeat(64) },
+		]);
+		const result = await testerFor(env, source).restore(source, snapshot.name);
+		expect(result.error).toBe("database.jsonl doesn't match its manifest.");
+		expect(await testerTables(source)).toEqual([]);
+	});
+
 	it("restore a dump cut into many chunks, between lines and inside characters", async () => {
 		// Irregular text, so the chunks' cuts don't fall in the same place in every row. The letters
 		// come from a small generator with a seed of its own: a formula of the row and the column

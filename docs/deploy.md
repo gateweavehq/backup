@@ -303,7 +303,9 @@ but there. Your own configuration goes at the top level, and you can delete `env
   read a page at a time, and its backup fails.
 - A restore test reads the dump twice. The first pass verifies the file and collects its schema
   information and counts. The second pass loads rows a line at a time inside a rolled-back
-  transaction. Large tests still use the Durable Object's SQLite, CPU and storage limits.
+  transaction. A 256 MB synthetic dump passed in local Workerd. In Cloudflare's earlier buffered
+  tests, a 160 MB dump passed and a 240 MB dump exhausted memory (2026-11-12). Larger restores
+  still use the Durable Object's SQLite, CPU and storage limits.
 - An app's objects are listed in one Workflow step, whose result may be 1 MiB: some 25,000 objects
   with names of 36 characters ([app-entrypoint.md](app-entrypoint.md#the-limits)).
 - There is no page: the catalog is read with `wrangler d1 execute`, as above.

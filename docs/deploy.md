@@ -301,9 +301,11 @@ but there. Your own configuration goes at the top level, and you can delete `env
   [Core](architecture.md#core)). One that changes during each of three tries is kept anyway, and
   says it wasn't read at one moment. A table that large without a rowid (`WITHOUT ROWID`) can't be
   read a page at a time, and its backup fails.
-- A restore test holds the dump in memory once, as it was stored, while it loads. On Cloudflare a
-  test of a 160 MB dump passed and one of 240 MB ran out of the Durable Object's memory (measured
-  2026-11-12), so larger databases will need a test that restores them in parts.
+- A restore test reads the dump twice. The first pass verifies the file and collects its schema
+  information and counts. The second pass loads rows a line at a time inside a rolled-back
+  transaction. A 256 MB synthetic dump passed in local Workerd. In Cloudflare's earlier buffered
+  tests, a 160 MB dump passed and a 240 MB dump exhausted memory (2026-11-12). Larger restores
+  still use the Durable Object's SQLite, CPU and storage limits.
 - An app's objects are listed in one Workflow step, whose result may be 1 MiB: some 25,000 objects
   with names of 36 characters ([app-entrypoint.md](app-entrypoint.md#the-limits)).
 - There is no page: the catalog is read with `wrangler d1 execute`, as above.

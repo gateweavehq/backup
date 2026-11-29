@@ -12,8 +12,11 @@ import {
 	joinLines,
 	objectFile,
 	objectOf,
+	planRestore,
 	type Row,
+	readDumpLines,
 	restoreSql,
+	restoreSqlStream,
 	type SqlReader,
 	splitLines,
 } from "../src/sqlite";
@@ -316,6 +319,22 @@ describe("a dump read from its chunks", () => {
 		const chunked = new DumpLines(cutAt(bytes, cuts));
 		expect([...restoreSql(chunked)]).toEqual([...restoreSql(lines)]);
 		expect([...chunked]).toEqual(lines);
+	});
+
+	it("streams the same statements as a restore from buffered lines", async () => {
+		const lines = (await dumpSqlite(reader(sample()))).lines;
+		const bytes = utf8(joinLines(lines));
+		const cuts = Array.from({ length: bytes.length }, (_, i) => i);
+		async function* chunks() {
+			yield* cutAt(bytes, cuts);
+		}
+		const plan = await planRestore(readDumpLines(chunks()));
+		expect(plan.summary.rows).toBeGreaterThan(0);
+		const streamed: string[] = [];
+		for await (const statement of restoreSqlStream(readDumpLines(chunks()), plan)) {
+			streamed.push(statement);
+		}
+		expect(streamed).toEqual([...restoreSql(lines)]);
 	});
 
 	it("names the line that isn't UTF-8", () => {

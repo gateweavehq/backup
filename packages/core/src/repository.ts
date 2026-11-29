@@ -377,7 +377,7 @@ export class Repository {
 	 */
 	async readFileChunks(entry: FileEntry): Promise<Uint8Array<ArrayBuffer>[]> {
 		const chunks: Uint8Array<ArrayBuffer>[] = [];
-		for await (const chunk of this.#checked(entry)) chunks.push(chunk);
+		for await (const chunk of this.readCheckedFile(entry)) chunks.push(chunk);
 		return chunks;
 	}
 
@@ -386,13 +386,13 @@ export class Repository {
 	 * for a file that only has to be proved whole, however large.
 	 */
 	async checkFile(entry: FileEntry): Promise<void> {
-		for await (const _chunk of this.#checked(entry)) {
+		for await (const _chunk of this.readCheckedFile(entry)) {
 			// Each chunk is checked against its id as it is read, and the whole at the end.
 		}
 	}
 
-	/** A file's chunks as they come, then a check of the whole against its size and SHA-256. */
-	async *#checked(entry: FileEntry): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+	/** Authenticates chunks individually. The whole-file size and SHA-256 are checked at EOF. */
+	async *readCheckedFile(entry: FileEntry): AsyncGenerator<Uint8Array<ArrayBuffer>> {
 		const hash = new Sha256();
 		let size = 0;
 		for await (const chunk of this.readFile(entry)) {

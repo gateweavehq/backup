@@ -210,9 +210,9 @@ is at this section's end.
 - **Restore tests in a Durable Object, not in memory.** A WebAssembly SQLite in the Worker would
   keep everything in memory, but it isn't the SQLite D1 runs, with D1's limits. A Durable Object's
   is, so a statement D1 would refuse fails the test too, and rolling the rows back keeps the data out
-  of its storage. The rows go in inside one synchronous transaction, which can't wait for the
-  bucket, so the test reads the dump first and holds it once, as the chunks it was stored in,
-  turning one line at a time into SQL.
+  of its storage. The first pass checks the dump's hash and collects schema information and counts.
+  The second pass streams the authenticated chunks into one transaction and rolls it back after
+  checking foreign keys and row counts. Each pass decodes one line at a time.
 - **Pages checked by `total_changes()`, not one read streamed out of the app.** An app's object
   could read everything at one moment and stream it out, past the 32 MiB a call returns, but it
   would hold the whole dump in memory beside its own work, and an object that runs out of memory

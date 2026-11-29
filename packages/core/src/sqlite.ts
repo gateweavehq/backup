@@ -471,21 +471,17 @@ function parseLine(text: string, number: number): Line {
  * makes unique, and SQLite refuses a row for it until that index exists ("foreign key mismatch"),
  * even with checks deferred. D1 always checks foreign keys, so these are made before the rows.
  */
-function uniqueIndexes(lines: Iterable<string>): Map<string, string> {
-	const found = new Map<string, string>();
-	for (const text of lines) {
-		// Rows are nearly all of a dump, and never an index.
-		if (text.startsWith('{"k":"row"') || text.trim() === "") continue;
-		try {
-			const line = JSON.parse(text) as Line;
-			if (line.k === "index" && /^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(line.sql)) {
-				found.set(line.name, line.sql);
-			}
-		} catch {
-			// The second pass reports it, with its line number.
+function rememberUniqueIndex(text: string, indexes: Map<string, string>): void {
+	// Rows are nearly all of a dump, and never an index.
+	if (text.startsWith('{"k":"row"') || text.trim() === "") return;
+	try {
+		const line = JSON.parse(text) as Line;
+		if (line.k === "index" && /^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(line.sql)) {
+			indexes.set(line.name, line.sql);
 		}
+	} catch {
+		// The second pass reports it, with its line number.
 	}
-	return found;
 }
 
 /**
@@ -630,49 +626,74 @@ export function* restoreSql(lines: Iterable<string>): Generator<string> {
 	// Read twice, for the unique indexes first. An array or DumpLines starts over; other lines are
 	// kept as they are read.
 	const all = Array.isArray(lines) || lines instanceof DumpLines ? lines : [...lines];
-	const unique = uniqueIndexes(all);
-	const columnsOf = new Map<string, string>();
-	let number = 0;
-	let rows = 0;
-	let ended = false;
-	let tablesMade = false;
-	let parts: string | undefined;
-	for (const text of all) {
-		number++;
-		if (text.trim() === "") continue;
-		if (ended) throw new DumpError("The dump goes on after its end.");
+	const indexes = new Map<string, string>();
+	for (const text of all) rememberUniqueIndex(text, indexes);
+	const restore = new RestoreStatements(indexes);
+	for (const text of all) yield* restore.add(text);
+	restore.finish();
+}
+
+/** The SQL from a second streaming pass after the first one has read the unique indexes. */
+export async function* restoreSqlStream(
+	lines: AsyncIterable<string>,
+	plan: RestorePlan,
+): AsyncGenerator<string> {
+	const restore = new RestoreStatements(plan.indexes);
+	for await (const text of lines) yield* restore.add(text);
+	restore.finish();
+}
+
+class RestoreStatements {
+	readonly #indexes: ReadonlyMap<string, string>;
+	readonly #columnsOf = new Map<string, string>();
+	#number = 0;
+	#rows = 0;
+	#ended = false;
+	#tablesMade = false;
+	#parts: string | undefined;
+
+	constructor(indexes: ReadonlyMap<string, string>) {
+		this.#indexes = indexes;
+	}
+
+	*add(text: string): Generator<string> {
+		const number = ++this.#number;
+		if (text.trim() === "") return;
+		if (this.#ended) throw new DumpError("The dump goes on after its end.");
 		const line = parseLine(text, number);
-		if (!tablesMade && number > 1 && line.k !== "table" && line.k !== "virtual") {
-			tablesMade = true;
-			for (const sql of unique.values()) yield `${sql};`;
+		if (!this.#tablesMade && number > 1 && line.k !== "table" && line.k !== "virtual") {
+			this.#tablesMade = true;
+			for (const sql of this.#indexes.values()) yield `${sql};`;
 		}
 		if (number === 1) {
 			if (line.k !== "head" || line.format !== "sqlite-jsonl" || line.version !== 1) {
 				throw new DumpError("This is not a version 1 SQLite dump.");
 			}
 			yield "PRAGMA defer_foreign_keys = on;";
-			continue;
+			return;
 		}
 		switch (line.k) {
 			case "table":
 			case "virtual":
-				columnsOf.set(line.name, `(${line.cols.map(ident).join(", ")})`);
+				this.#columnsOf.set(line.name, `(${line.cols.map(ident).join(", ")})`);
 				yield `${line.sql};`;
 				break;
 			case "row": {
-				const cols = columnsOf.get(line.t);
+				const cols = this.#columnsOf.get(line.t);
 				if (!cols)
 					throw new DumpError(`Line ${number} has a row for a table the dump hasn't made.`);
-				rows++;
+				this.#rows++;
 				const statement = `INSERT INTO ${ident(line.t)} ${cols} VALUES (${line.v});`;
 				if (!tooLong(statement)) {
 					yield statement;
 					break;
 				}
+				let parts = this.#parts;
 				if (parts === undefined) {
-					const taken = new Set([...columnsOf.keys()].map((name) => name.toLowerCase()));
+					const taken = new Set([...this.#columnsOf.keys()].map((name) => name.toLowerCase()));
 					parts = PARTS;
 					for (let n = 2; taken.has(parts); n++) parts = `${PARTS}_${n}`;
+					this.#parts = parts;
 					yield `CREATE TABLE ${ident(parts)} (v INTEGER NOT NULL, n INTEGER NOT NULL, part TEXT NOT NULL, PRIMARY KEY (v, n));`;
 				}
 				yield* longRow(line.t, cols, line.v, parts);
@@ -683,7 +704,7 @@ export function* restoreSql(lines: Iterable<string>): Generator<string> {
 				yield `INSERT INTO sqlite_sequence (name, seq) VALUES ('${line.name.replaceAll("'", "''")}', ${Math.trunc(line.seq)});`;
 				break;
 			case "index":
-				if (!unique.has(line.name)) yield `${line.sql};`;
+				if (!this.#indexes.has(line.name)) yield `${line.sql};`;
 				break;
 			case "trigger":
 			case "view":
@@ -693,18 +714,21 @@ export function* restoreSql(lines: Iterable<string>): Generator<string> {
 				yield `INSERT INTO ${ident(line.t)} (${ident(line.t)}) VALUES ('rebuild');`;
 				break;
 			case "end":
-				if (line.rows !== rows) {
-					throw new DumpError(`The dump says ${line.rows} rows but holds ${rows}.`);
+				if (line.rows !== this.#rows) {
+					throw new DumpError(`The dump says ${line.rows} rows but holds ${this.#rows}.`);
 				}
-				if (parts !== undefined) yield `DROP TABLE ${ident(parts)};`;
-				ended = true;
+				if (this.#parts !== undefined) yield `DROP TABLE ${ident(this.#parts)};`;
+				this.#ended = true;
 				break;
 			case "head":
 				throw new DumpError(`Line ${number} starts another dump.`);
 		}
 	}
-	if (number === 0) throw new DumpError("The dump is empty.");
-	if (!ended) throw new DumpError("The dump stops before its end: it is incomplete.");
+
+	finish(): void {
+		if (this.#number === 0) throw new DumpError("The dump is empty.");
+		if (!this.#ended) throw new DumpError("The dump stops before its end: it is incomplete.");
+	}
 }
 
 export interface TableSummary {
@@ -721,36 +745,61 @@ export interface DumpSummary {
 	rows: number;
 }
 
+export interface RestorePlan {
+	summary: DumpSummary;
+	indexes: ReadonlyMap<string, string>;
+}
+
+/** Reads a dump once while retaining only its unique indexes, table names and row counts. */
+export async function planRestore(lines: AsyncIterable<string>): Promise<RestorePlan> {
+	const scan = new DumpScan();
+	const indexes = new Map<string, string>();
+	for await (const text of lines) {
+		scan.add(text);
+		rememberUniqueIndex(text, indexes);
+	}
+	return { summary: scan.finish(), indexes };
+}
+
 /** What a dump holds: its tables and how many rows each has. Names and counts, never values. */
 export function summarizeDump(lines: Iterable<string>): DumpSummary {
-	const summary: DumpSummary = { consistent: false, tables: [], rows: 0 };
-	const byName = new Map<string, TableSummary>();
-	let ended = false;
-	let index = -1;
-	for (const text of lines) {
-		index++;
-		if (text.trim() === "") continue;
+	const scan = new DumpScan();
+	for (const text of lines) scan.add(text);
+	return scan.finish();
+}
+
+class DumpScan {
+	readonly #summary: DumpSummary = { consistent: false, tables: [], rows: 0 };
+	readonly #byName = new Map<string, TableSummary>();
+	#ended = false;
+	#number = 0;
+
+	add(text: string): void {
+		const number = ++this.#number;
+		if (text.trim() === "") return;
 		let line: { k?: unknown; name?: unknown; t?: unknown; consistent?: unknown };
 		try {
 			line = JSON.parse(text);
 		} catch {
-			throw new DumpError(`Line ${index + 1} of the dump is not a dump line.`);
+			throw new DumpError(`Line ${number} of the dump is not a dump line.`);
 		}
-		if (line.k === "head") summary.consistent = line.consistent === true;
+		if (line.k === "head") this.#summary.consistent = line.consistent === true;
 		else if ((line.k === "table" || line.k === "virtual") && typeof line.name === "string") {
 			const table = { name: line.name, rows: 0, virtual: line.k === "virtual" };
-			byName.set(line.name, table);
-			summary.tables.push(table);
+			this.#byName.set(line.name, table);
+			this.#summary.tables.push(table);
 		} else if (line.k === "row" && typeof line.t === "string") {
-			const table = byName.get(line.t);
-			if (!table)
-				throw new DumpError(`Line ${index + 1} has a row for a table the dump hasn't made.`);
+			const table = this.#byName.get(line.t);
+			if (!table) throw new DumpError(`Line ${number} has a row for a table the dump hasn't made.`);
 			table.rows++;
-			summary.rows++;
-		} else if (line.k === "end") ended = true;
+			this.#summary.rows++;
+		} else if (line.k === "end") this.#ended = true;
 	}
-	if (!ended) throw new DumpError("The dump stops before its end: it is incomplete.");
-	return summary;
+
+	finish(): DumpSummary {
+		if (!this.#ended) throw new DumpError("The dump stops before its end: it is incomplete.");
+		return this.#summary;
+	}
 }
 
 /** A name as SQL writes it: quoted in any of SQLite's ways, or bare. */
@@ -803,27 +852,45 @@ export class DumpLines implements Iterable<string> {
 	}
 
 	*[Symbol.iterator](): Generator<string> {
-		let number = 0;
-		const decode = (bytes: Uint8Array) => {
-			number++;
-			try {
-				return fromUtf8(bytes);
-			} catch {
-				throw new DumpError(`Line ${number} of the dump is not UTF-8.`);
-			}
-		};
-		// The start of a line that goes on in the next chunk.
-		let carried: Uint8Array[] = [];
-		for (const chunk of this.#chunks) {
-			let at = 0;
-			for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, at)) {
-				const part = chunk.subarray(at, end);
-				yield decode(carried.length > 0 ? concat(...carried, part) : part);
-				carried = [];
-				at = end + 1;
-			}
-			if (at < chunk.length) carried.push(chunk.subarray(at));
+		const decoder = new DumpLineDecoder();
+		for (const chunk of this.#chunks) yield* decoder.add(chunk);
+		yield* decoder.finish();
+	}
+}
+
+/** Decodes one line at a time from a stream of UTF-8 chunks. */
+export async function* readDumpLines(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+	const decoder = new DumpLineDecoder();
+	for await (const chunk of chunks) yield* decoder.add(chunk);
+	yield* decoder.finish();
+}
+
+class DumpLineDecoder {
+	#number = 0;
+	#carried: Uint8Array[] = [];
+
+	#decode(bytes: Uint8Array): string {
+		this.#number++;
+		try {
+			return fromUtf8(bytes);
+		} catch {
+			throw new DumpError(`Line ${this.#number} of the dump is not UTF-8.`);
 		}
-		if (carried.length > 0) yield decode(concat(...carried));
+	}
+
+	*add(chunk: Uint8Array): Generator<string> {
+		let at = 0;
+		for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, at)) {
+			const part = chunk.subarray(at, end);
+			const line = this.#carried.length > 0 ? concat(...this.#carried, part) : part;
+			this.#carried = [];
+			yield this.#decode(line);
+			at = end + 1;
+		}
+		if (at < chunk.length) this.#carried.push(chunk.subarray(at));
+	}
+
+	*finish(): Generator<string> {
+		if (this.#carried.length > 0) yield this.#decode(concat(...this.#carried));
 	}
 }

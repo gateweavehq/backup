@@ -1077,8 +1077,17 @@ describe("a KV namespace", () => {
 		const expiration = Math.floor(Date.now() / 1000) + 3600;
 		await addKv(expiration);
 		const result = await backUp("kv", { sources: ["cache"] }, undefined, async (instance) => {
+			const keys = await kvStepKeys(env.BACKUP_KEY);
 			for (const name of ["cache: list 1", "cache: back up 1 of 1"]) {
-				expect(await instance.waitForStepResult({ name })).toMatch(/^[A-Za-z0-9_-]+$/);
+				const stored = await instance.waitForStepResult({ name });
+				if (typeof stored !== "string") throw new Error("Expected a sealed KV step result.");
+				const bytes = core.fromBase64Url(stored);
+				expect(fromUtf8(await core.open(keys, `kv-step:kv/cache:${name}`, bytes))).toContain(
+					"a/one",
+				);
+				await expect(core.open(keys, `kv-step:other/cache:${name}`, bytes)).rejects.toBeInstanceOf(
+					core.SealError,
+				);
 			}
 		});
 		expect(result).toEqual({

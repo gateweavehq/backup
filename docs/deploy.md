@@ -100,6 +100,21 @@ with its metadata, and reads only the objects that are new or were replaced sinc
 The binding needs only to read, but Workers bindings can't be made read-only: the backup lists and
 gets, and never writes there. `VAULT` itself can't be a source.
 
+### A KV namespace
+
+A namespace gets a KV binding and a source of kind `kv`. Each night's snapshot holds every key's
+bytes, with the expiration and metadata KV keeps beside them:
+
+```jsonc
+"kv_namespaces": [{ "binding": "SHOP_CACHE", "id": "…" }],
+"vars": {
+	"SOURCES": [{ "name": "shop-cache", "kind": "kv", "binding": "SHOP_CACHE" }]
+}
+```
+
+KV has no version or point-in-time read, so every key is read every night, and a namespace written
+while the backup runs is copied as it answers rather than at one moment.
+
 ## 4. Set the key and deploy
 
 ```sh
@@ -278,7 +293,7 @@ but there. Your own configuration goes at the top level, and you can delete `env
 
 ## What it can't do yet
 
-- D1, an app's Durable Objects and R2 buckets. KV is not built.
+- D1, an app's Durable Objects, R2 buckets and KV namespaces.
 - A bucket's backup takes a Workflow step per 1,000 objects listed and per 100 objects or 256 MB
   read, so the first backup of a bucket of hundreds of thousands of objects takes too many steps
   for one run. Later runs read only what is new.

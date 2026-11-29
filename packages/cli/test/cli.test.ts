@@ -26,6 +26,7 @@ import {
 	type FileEntry,
 	generateMasterKey,
 	joinLines,
+	kvFile,
 	type Manifest,
 	MemoryStore,
 	objectFile,
@@ -34,6 +35,7 @@ import {
 	type Row,
 	utf8,
 	writeBucketIndex,
+	writeKvIndex,
 } from "@gateweave/backup-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HELP, type Io, run } from "../src/cli";
@@ -274,6 +276,32 @@ describe("restore", () => {
 		expect(new Uint8Array(readFileSync(join(to, "database.jsonl")))).toEqual(
 			await repo.readWholeFile(file),
 		);
+	});
+
+	it("restores KV values whose names cannot be used together as file paths", async () => {
+		const dir = join(temp, "kv-backup");
+		const backup = new MemoryStore();
+		const repo = await Repository.init(backup, KEY);
+		const keys = ["Prefs", "prefs", "prefs/mobile", "session:mobile"];
+		const index = await repo.writeFile(
+			"kv.json",
+			writeKvIndex(keys.map((key) => ({ key, size: utf8(key).length }))),
+		);
+		const files = await Promise.all(
+			keys.map(async (key) => repo.writeFile(await kvFile(key), utf8(key))),
+		);
+		await repo.commit({ kind: "kv", name: "settings" }, [
+			index.entry,
+			...files.map(({ entry }) => entry),
+		]);
+		writeOut(backup, dir);
+		const to = join(temp, "kv-restored");
+		const ran = await cli(["restore", dir, "--to", to, "--as", "files"]);
+		expect(ran.code).toBe(0);
+		for (const key of keys) {
+			const id = createHash("sha256").update(key).digest("hex");
+			expect(readFileSync(join(to, "files", id), "utf8")).toBe(key);
+		}
 	});
 
 	it("never writes over a file that is there", async () => {

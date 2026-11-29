@@ -9,11 +9,15 @@ import {
 	describeStatement,
 	ident,
 	isDumpFile,
+	KV_INDEX,
+	KvIndexError,
+	kvFile,
 	type Manifest,
 	objectOf,
 	Repository,
 	RepositoryError,
 	readBucketIndex,
+	readKvIndex,
 	restoreSql,
 	SealError,
 	summarizeDump,
@@ -130,9 +134,11 @@ export class RestoreTest extends DurableObject<Env> {
 		const objects =
 			manifest.source.kind === "r2"
 				? await checkBucket(repo, manifest)
-				: manifest.source.kind === "do"
-					? loaded
-					: undefined;
+				: manifest.source.kind === "kv"
+					? await checkKv(repo, manifest)
+					: manifest.source.kind === "do"
+						? loaded
+						: undefined;
 		const meant = manifest.meta.rows;
 		if (typeof meant === "number" && meant !== result.rows) {
 			const held = many ? "the dumps hold" : "the dump holds";
@@ -235,11 +241,41 @@ async function checkBucket(repo: Repository, manifest: Manifest): Promise<number
 	return objects.length;
 }
 
+/**
+ * Checks that a KV namespace's snapshot holds a file for every key kv.json lists, of its size, and
+ * nothing else. Answers how many keys it holds.
+ */
+async function checkKv(repo: Repository, manifest: Manifest): Promise<number> {
+	const index = manifest.files.find((entry) => entry.path === KV_INDEX);
+	if (!index) throw new RestoreFailure("The snapshot has no kv.json.");
+	const keys = readKvIndex(await repo.readWholeFile(index));
+	const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
+	for (const key of keys) {
+		const file = files.get(await kvFile(key.key));
+		if (!file || file.size !== key.size) {
+			throw new RestoreFailure(
+				`kv.json lists a key of ${key.size} bytes that the snapshot doesn't hold.`,
+			);
+		}
+	}
+	if (manifest.files.length !== keys.length + 1) {
+		throw new RestoreFailure(
+			`The snapshot holds ${manifest.files.length - 1} keys' files; kv.json lists ${keys.length}.`,
+		);
+	}
+	const meant = manifest.meta.objects;
+	if (typeof meant === "number" && meant !== keys.length) {
+		throw new RestoreFailure(`The manifest says ${meant} objects; kv.json lists ${keys.length}.`);
+	}
+	return keys.length;
+}
+
 /** Whether an error says the snapshot doesn't restore, rather than that reading it failed for now. */
 function isFailure(error: unknown): error is Error {
 	return (
 		error instanceof RestoreFailure ||
 		error instanceof BucketIndexError ||
+		error instanceof KvIndexError ||
 		error instanceof DumpError ||
 		error instanceof RepositoryError ||
 		error instanceof SealError

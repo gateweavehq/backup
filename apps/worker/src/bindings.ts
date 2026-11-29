@@ -91,6 +91,35 @@ export function isR2(value: unknown): value is R2Bucket {
 	);
 }
 
+/**
+ * Whether a binding is a KV namespace. A service binding's stub answers any method name, so it is
+ * told apart by `fetch`; an R2 bucket by `head`.
+ */
+export function isKV(value: unknown): value is KVNamespace {
+	if (typeof value !== "object" || value === null) return false;
+	const namespace = value as Partial<Record<"list" | "get" | "head" | "fetch", unknown>>;
+	return (
+		typeof namespace.list === "function" &&
+		typeof namespace.get === "function" &&
+		typeof namespace.head !== "function" &&
+		typeof namespace.fetch !== "function"
+	);
+}
+
+/** A key as KV lists it, with its expiration as an ISO time. */
+export interface ListedKvKey {
+	key: string;
+	expiration?: string;
+}
+
+/** A key as a snapshot lists it before its bytes are read. */
+export function describeKey(key: { name: string; expiration?: number }): ListedKvKey {
+	const listed: ListedKvKey = { key: key.name };
+	if (key.expiration !== undefined)
+		listed.expiration = new Date(key.expiration * 1000).toISOString();
+	return listed;
+}
+
 /** An object as a snapshot lists it: its key, size, version and the metadata R2 keeps with it. */
 export function describeObject(object: R2Object): BucketObject {
 	const { cacheExpiry, ...http } = object.httpMetadata ?? {};

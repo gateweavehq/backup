@@ -115,6 +115,22 @@ order, with what R2 keeps beside the bytes, so a restore can put it back as it w
 1, "reused": 1}`, where `read` objects were read this time and `reused` ones kept the file the
 snapshot before had for them.
 
+A KV namespace's snapshot (`"kind": "kv"`) keeps each key's value at `files/<hash>`. The hash is the
+lowercase hexadecimal SHA-256 of the UTF-8 key. The flat paths let a key and another key that
+starts with it restore side by side, including on case-insensitive disks. The original key appears
+in `kv.json`, a head line followed by one key a line in key order, with its expiration and metadata:
+
+```json
+{"format":"kv-namespace","version":1,"keys":2}
+{"key":"session:<id>","size":512,"expiration":"2026-11-13T10:00:00.000Z","metadata":{"workspace":"<id>"}}
+{"key":"cache/answer","size":128,"metadata":{"tags":["a","b"]}}
+```
+
+`expiration` and `metadata` are absent when the key has none. Its `meta` counts them:
+`{"objects": 2, "bytes": 640, "read": 2}`. KV gives no version or point-in-time read, so every key
+is read every time, and a namespace written during the backup is copied as it answers rather than
+at one moment.
+
 A dump that couldn't be read at one moment, because its database kept changing while it was read a
 page at a time, says so in its head line, and the `meta` says so too: `"consistent": false` for a
 single database, or `"inconsistent"` with the names of such objects. Neither appears otherwise.

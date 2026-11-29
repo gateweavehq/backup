@@ -13,6 +13,10 @@ import {
 	DUMP_FILE,
 	dumpSqliteTo,
 	type FileEntry,
+	jsonValue,
+	KV_INDEX,
+	type KvEntry,
+	kvFile,
 	type ObjectStore,
 	objectFile,
 	parseMasterKey,
@@ -26,15 +30,19 @@ import {
 	type SqlReader,
 	utf8,
 	writeBucketIndex,
+	writeKvIndex,
 } from "@gateweave/backup-core";
 import { type Alert, AlertConfigError, runAlert, sendAlert } from "./alerts";
 import {
 	type BackupService,
 	d1Reader,
+	describeKey,
 	describeObject,
 	isD1,
+	isKV,
 	isR2,
 	isService,
+	type ListedKvKey,
 	listObjects,
 	ObjectGone,
 	objectReader,
@@ -55,9 +63,11 @@ import {
 	testDue,
 } from "./catalog";
 import { CopyError, type CopyResult, copyNew, copyTarget, pruneCopy } from "./copy";
+import { kvStep, kvStepKeys } from "./kv-steps";
 import { type RestoreTestResult, testerFor, testInterval } from "./restore-test";
 import {
 	type D1Source,
+	type KvSource,
 	type ObjectsSource,
 	parseSources,
 	pickSources,
@@ -133,6 +143,10 @@ const LIST_BYTES = 512 * 1024;
 const READ_OBJECTS = 100;
 const READ_BYTES = 256 * 1024 * 1024;
 
+/** How many keys one list step asks KV for, and how many values one read step takes. */
+const KV_LIST_KEYS = 200;
+const KV_READ_KEYS = 5;
+
 /** An object a listing found, with its file when the last snapshot holds these very bytes. */
 interface ListedObject {
 	object: BucketObject;
@@ -148,6 +162,13 @@ interface ListFrom {
 /** An object read into the repository, and what it cost. */
 interface ReadObject {
 	object: BucketObject;
+	entry: FileEntry;
+	newBytes: number;
+}
+
+/** A KV value read into the repository, and what it cost. */
+interface ReadKey {
+	object: KvEntry;
 	entry: FileEntry;
 	newBytes: number;
 }
@@ -246,7 +267,9 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					? await step.do(`${name}: back up`, HEAVY, () => this.#snapshot(source))
 					: source.kind === "do"
 						? await this.#snapshotObjects(source, step)
-						: await this.#snapshotBucket(source, step);
+						: source.kind === "r2"
+							? await this.#snapshotBucket(source, step)
+							: await this.#snapshotNamespace(source, step, id);
 			snapshot = record.name;
 			consistencyWarning = record.consistencyWarning;
 			await step.do(`${name}: record`, QUICK, () => recordSnapshot(db, id, record));
@@ -620,6 +643,114 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			read.push({ object: describeObject(found), entry, newBytes: stats.newBytes });
 		}
 		return read;
+	}
+
+	/**
+	 * Backs up a KV namespace: lists every key a page at a time, reads every value some keys at a
+	 * time, then commits one snapshot that holds them all and lists them, with expiration and
+	 * metadata, in kv.json. A key deleted after it was listed is left out. KV offers no
+	 * point-in-time read, so a namespace that is being written is copied as it answers.
+	 */
+	async #snapshotNamespace(
+		source: KvSource,
+		step: WorkflowStep,
+		run: string,
+	): Promise<SnapshotRecord> {
+		const name = source.name;
+		const keysForSteps = await kvStepKeys(this.env.BACKUP_KEY ?? "");
+		const listed: ListedKvKey[] = [];
+		let cursor: string | undefined;
+		for (let page = 1; ; page++) {
+			const found = await kvStep(step, keysForSteps, run, `${name}: list ${page}`, HEAVY, () =>
+				this.#listNamespace(source, cursor),
+			);
+			listed.push(...found.keys);
+			if (found.cursor === undefined) break;
+			cursor = found.cursor;
+		}
+		const batches: ListedKvKey[][] = [];
+		for (let i = 0; i < listed.length; i += KV_READ_KEYS) {
+			batches.push(listed.slice(i, i + KV_READ_KEYS));
+		}
+		const read: ReadKey[] = [];
+		for (const [i, keys] of batches.entries()) {
+			const label = `${name}: back up ${i + 1} of ${batches.length}`;
+			read.push(
+				...(await kvStep(step, keysForSteps, run, label, HEAVY, () =>
+					this.#readKeys(source, keys),
+				)),
+			);
+		}
+		return step.do(`${name}: commit`, HEAVY, async () => {
+			const repo = await this.#repository(source);
+			const entries = read.sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
+			const keys = entries.map(({ object }) => object);
+			const index = await repo.writeFile(KV_INDEX, writeKvIndex(keys));
+			const files = [index.entry, ...entries.map(({ entry }) => entry)];
+			const meta = {
+				objects: entries.length,
+				bytes: entries.reduce((sum, { object }) => sum + object.size, 0),
+				read: entries.length,
+			};
+			const manifest = await repo.commit({ kind: "kv", name }, files, meta);
+			return {
+				source: name,
+				name: manifest.name,
+				created: manifest.created,
+				tables: 0,
+				rows: 0,
+				objects: entries.length,
+				size: files.reduce((sum, file) => sum + file.size, 0),
+				newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
+				empty: [],
+			};
+		});
+	}
+
+	/** Lists one page of the namespace, answering where the next page starts. */
+	async #listNamespace(
+		source: KvSource,
+		cursor: string | undefined,
+	): Promise<{ keys: ListedKvKey[]; cursor?: string }> {
+		const namespace = this.#namespace(source);
+		const page = await namespace.list({ limit: KV_LIST_KEYS, ...(cursor ? { cursor } : {}) });
+		if (!page.list_complete && page.cursor === cursor) {
+			throw new Error("KV's list of keys went round in a circle.");
+		}
+		return {
+			keys: page.keys.map(describeKey),
+			...(page.list_complete ? {} : { cursor: page.cursor }),
+		};
+	}
+
+	/** Reads some of the namespace's values into the repository, each in its own file. */
+	async #readKeys(source: KvSource, keys: ListedKvKey[]): Promise<ReadKey[]> {
+		const namespace = this.#namespace(source);
+		const repo = await this.#repository(source);
+		const read: ReadKey[] = [];
+		for (const key of keys) {
+			const found = await namespace.getWithMetadata(key.key, "stream");
+			if (found.value === null) continue;
+			const { entry, stats } = await repo.writeFile(await kvFile(key.key), found.value);
+			const object: KvEntry = { key: key.key, size: entry.size };
+			if (key.expiration !== undefined) object.expiration = key.expiration;
+			if (found.metadata !== null && found.metadata !== undefined) {
+				object.metadata = jsonValue(found.metadata);
+			}
+			read.push({ object, entry, newBytes: stats.newBytes });
+		}
+		return read;
+	}
+
+	/** The source's KV namespace, from its binding. */
+	#namespace(source: KvSource): KVNamespace {
+		const binding = (this.env as unknown as Record<string, unknown>)[source.binding];
+		if (!isKV(binding)) {
+			throw new NonRetryableError(
+				`Source ${source.name}'s binding ${source.binding} isn't a KV namespace.`,
+			);
+		}
+		return binding;
 	}
 
 	/** The source's bucket, from its binding, which must not be the one backups go to. */

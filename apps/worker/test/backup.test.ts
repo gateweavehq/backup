@@ -15,16 +15,19 @@ import {
 	fromUtf8,
 	generateMasterKey,
 	joinLines,
+	kvFile,
 	type ObjectStore,
 	parseMasterKey,
 	Repository,
 	readBucketIndex,
+	readKvIndex,
 	restoreSql,
 	seal,
 	splitLines,
 	toBase64Url,
 	utf8,
 	writeBucketIndex,
+	writeKvIndex,
 } from "@gateweave/backup-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import guide from "../../../docs/app-entrypoint.md?raw";
@@ -50,6 +53,7 @@ import {
 } from "../src/bindings";
 import { releaseLock, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
+import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
 import {
 	eventFor,
@@ -104,6 +108,11 @@ beforeEach(async () => {
 			listed = await bucket.list();
 		}
 	}
+	let keys = await env.CACHE.list();
+	while (keys.keys.length > 0) {
+		await Promise.all(keys.keys.map((key) => env.CACHE.delete(key.name)));
+		keys = await env.CACHE.list();
+	}
 	await env.APP_SEED.clear();
 	await env.SOURCE_DB.batch([
 		env.SOURCE_DB.prepare(
@@ -144,7 +153,12 @@ type Instance = Awaited<ReturnType<typeof introspectWorkflowInstance>>;
 type Modifier = Parameters<Parameters<Instance["modify"]>[0]>[0];
 
 /** Runs the Workflow to its end and says how it ended. */
-async function backUp(id: string, params?: BackupParams, change?: (m: Modifier) => Promise<void>) {
+async function backUp(
+	id: string,
+	params?: BackupParams,
+	change?: (m: Modifier) => Promise<void>,
+	inspect?: (instance: Instance) => Promise<void>,
+) {
 	await using instance = await introspectWorkflowInstance(env.BACKUP, id);
 	await instance.modify(async (m) => {
 		await m.disableRetryDelays();
@@ -162,7 +176,10 @@ async function backUp(id: string, params?: BackupParams, change?: (m: Modifier) 
 			() => new Promise<never>(() => {}),
 		),
 	]);
-	if (ended === "complete") return { ended, output: await instance.getOutput() };
+	if (ended === "complete") {
+		await inspect?.(instance);
+		return { ended, output: await instance.getOutput() };
+	}
 	return { ended, error: await instance.getError() };
 }
 
@@ -350,6 +367,10 @@ describe("a backup run", () => {
 				/^ {10}Snapshot \d{8}T\S+, restored and counted by a restore test, and copied outside Cloudflare\.$/,
 			),
 			"files     Backed up",
+			expect.stringMatching(
+				/^ {10}Snapshot \d{8}T\S+, restored and counted by a restore test, and copied outside Cloudflare\.$/,
+			),
+			"cache     Backed up",
 			expect.stringMatching(
 				/^ {10}Snapshot \d{8}T\S+, restored and counted by a restore test, and copied outside Cloudflare\.$/,
 			),
@@ -846,7 +867,9 @@ async function filesNow(): Promise<BucketObject[]> {
 }
 
 async function fileBytes(repo: Repository, name: string, key: string) {
-	const entry = (await repo.manifest(name)).files.find((file) => file.path === `files/${key}`);
+	const manifest = await repo.manifest(name);
+	const path = manifest.source.kind === "kv" ? await kvFile(key) : `files/${key}`;
+	const entry = manifest.files.find((file) => file.path === path);
 	if (!entry) throw new Error(`The snapshot has no file for ${key}.`);
 	return repo.readWholeFile(entry);
 }
@@ -1035,6 +1058,157 @@ describe("an R2 bucket", () => {
 			rows: 0,
 			size: expect.any(Number),
 			error: "bucket.json lists an object of 7 bytes that the snapshot doesn't hold.",
+		});
+	});
+});
+
+/** A few keys with the shapes KV gives them: text, bytes, metadata, expiration and Unicode. */
+async function addKv(expiration: number) {
+	await env.CACHE.put("a/one", "hello", {
+		expiration,
+		metadata: { owner: "one", tags: ["a", "b"] },
+	});
+	await env.CACHE.put("bin", new Uint8Array([0, 255, 16]));
+	await env.CACHE.put("Grüße 🙂", "Grüße", { metadata: { nested: { ok: true } } });
+}
+
+describe("a KV namespace", () => {
+	it("goes into one snapshot with every key's bytes, expiration and metadata", async () => {
+		const expiration = Math.floor(Date.now() / 1000) + 3600;
+		await addKv(expiration);
+		const result = await backUp("kv", { sources: ["cache"] }, undefined, async (instance) => {
+			const keys = await kvStepKeys(env.BACKUP_KEY);
+			for (const name of ["cache: list 1", "cache: back up 1 of 1"]) {
+				const stored = await instance.waitForStepResult({ name });
+				if (typeof stored !== "string") throw new Error("Expected a sealed KV step result.");
+				const bytes = core.fromBase64Url(stored);
+				expect(fromUtf8(await core.open(keys, `kv-step:kv/cache:${name}`, bytes))).toContain(
+					"a/one",
+				);
+				await expect(core.open(keys, `kv-step:other/cache:${name}`, bytes)).rejects.toBeInstanceOf(
+					core.SealError,
+				);
+			}
+		});
+		expect(result).toEqual({
+			ended: "complete",
+			output: [
+				{
+					source: "cache",
+					status: "ok",
+					snapshot: expect.stringMatching(/^\d{8}T/),
+					test: "passed",
+					copy: "ok",
+				},
+			],
+		});
+
+		const repo = await repository("cache");
+		const [name] = await repo.snapshots();
+		if (!name) throw new Error("No snapshot was made.");
+		const manifest = await repo.manifest(name);
+		expect(manifest.source).toEqual({ kind: "kv", name: "cache" });
+		expect(manifest.files.map((entry) => entry.path)).toEqual([
+			"kv.json",
+			await kvFile("Grüße 🙂"),
+			await kvFile("a/one"),
+			await kvFile("bin"),
+		]);
+		const bytes = 5 + 3 + utf8("Grüße").length;
+		expect(manifest.meta).toEqual({ objects: 3, bytes, read: 3 });
+
+		const index = manifest.files[0];
+		if (!index) throw new Error("The snapshot has no kv.json.");
+		const entries = readKvIndex(await repo.readWholeFile(index));
+		expect(entries).toEqual([
+			{
+				key: "Grüße 🙂",
+				size: utf8("Grüße").length,
+				metadata: { nested: { ok: true } },
+			},
+			{
+				key: "a/one",
+				size: 5,
+				expiration: new Date(expiration * 1000).toISOString(),
+				metadata: { owner: "one", tags: ["a", "b"] },
+			},
+			{ key: "bin", size: 3 },
+		]);
+		expect(await fileBytes(repo, name, "bin")).toEqual(new Uint8Array([0, 255, 16]));
+		expect(await runs()).toEqual([
+			expect.objectContaining({
+				id: "kv/cache",
+				status: "ok",
+				object_count: 3,
+				size: bytes + index.size,
+				error: null,
+			}),
+		]);
+		expect(await tests()).toEqual([
+			expect.objectContaining({ run: "kv/cache", status: "passed", object_count: 3 }),
+		]);
+	});
+
+	it("leaves out a key deleted after the listing", async () => {
+		await addKv(Math.floor(Date.now() / 1000) + 3600);
+		const names = ["gone", "a/one", "bin", "Grüße 🙂"];
+		const state = await sealKvStep(
+			await kvStepKeys(env.BACKUP_KEY),
+			"kv-deleted/cache",
+			"cache: list 1",
+			{
+				keys: names.map((key) => ({ key })),
+			},
+		);
+		const result = await backUp("kv-deleted", { sources: ["cache"] }, (m) =>
+			m.mockStepResult({ name: "cache: list 1" }, state),
+		);
+		expect(result).toMatchObject({ ended: "complete", output: [{ status: "ok", test: "passed" }] });
+		const repo = await repository("cache");
+		const [name] = await repo.snapshots();
+		const manifest = await repo.manifest(name ?? "");
+		expect(manifest.meta).toMatchObject({ objects: 3, read: 3 });
+		const gone = await kvFile("gone");
+		expect(manifest.files.some((entry) => entry.path === gone)).toBe(false);
+	});
+
+	it("is listed a page at a time and read some keys at a time", async () => {
+		for (let i = 0; i < 201; i++) {
+			await env.CACHE.put(`many/${String(i).padStart(3, "0")}`, "x");
+		}
+		const result = await backUp("kv-many", { sources: ["cache"] });
+		expect(result).toMatchObject({ ended: "complete", output: [{ status: "ok", test: "passed" }] });
+		const repo = await repository("cache");
+		const [name] = await repo.snapshots();
+		const manifest = await repo.manifest(name ?? "");
+		expect(manifest.meta).toMatchObject({ objects: 201, read: 201 });
+	});
+
+	it("fails a restore test when kv.json lists a key the snapshot doesn't hold", async () => {
+		const repo = await Repository.init(new R2Store(env.VAULT, "crafted-kv/"), env.BACKUP_KEY);
+		const kept = await repo.writeFile(await kvFile("a"), utf8("kept"));
+		const index = await repo.writeFile(
+			"kv.json",
+			writeKvIndex([
+				{ key: "a", size: 4 },
+				{ key: "b", size: 7 },
+			]),
+		);
+		const snapshot = (
+			await repo.commit({ kind: "kv", name: "crafted-kv" }, [index.entry, kept.entry], {
+				objects: 2,
+			})
+		).name;
+
+		const test = await testerFor(env, "crafted-kv").restore("crafted-kv", snapshot);
+		expect(test).toEqual({
+			source: "crafted-kv",
+			snapshot,
+			passed: false,
+			tables: 0,
+			rows: 0,
+			size: expect.any(Number),
+			error: "kv.json lists a key of 7 bytes that the snapshot doesn't hold.",
 		});
 	});
 });
@@ -1819,6 +1993,7 @@ describe("alerts", () => {
 		await startedRun("broken", HOUR, "ok");
 		await startedRun("objects", HOUR, "ok");
 		await startedRun("files", HOUR, "ok");
+		await startedRun("cache", HOUR, "ok");
 		expect(await checkBackups(env, Date.now())).toEqual({ late: false, sent: 1 });
 		expect(await alerts()).toEqual([
 			expect.objectContaining({ key: "run:unsent", sent_to: "", error: null }),
@@ -1830,6 +2005,7 @@ describe("alerts", () => {
 		await startedRun("broken", 6 * HOUR, "running");
 		await startedRun("objects", 2 * HOUR, "ok");
 		await startedRun("files", 2 * HOUR, "ok");
+		await startedRun("cache", 2 * HOUR, "ok");
 		const controller = createScheduledController({ scheduledTime: Date.now(), cron: "17 9 * * *" });
 		await worker.scheduled(controller, env);
 
@@ -1852,6 +2028,8 @@ describe("alerts", () => {
 			"objects   On time",
 			expect.stringMatching(new RegExp(`^ {10}Last started ${time}\\.$`)),
 			"files     On time",
+			expect.stringMatching(new RegExp(`^ {10}Last started ${time}\\.$`)),
+			"cache     On time",
 			expect.stringMatching(new RegExp(`^ {10}Last started ${time}\\.$`)),
 			"",
 			"The nightly run didn't start, or stopped part way. The Workflow's instances say which:",
@@ -1910,6 +2088,7 @@ describe("alerts", () => {
 		await startedRun("broken", 30 * HOUR, "ok");
 		await startedRun("objects", 2 * HOUR, "ok");
 		await startedRun("files", 2 * HOUR, "ok");
+		await startedRun("cache", 2 * HOUR, "ok");
 		const late = await lateAlert(env, Date.now());
 		expect(late?.subject).toBe("Gateweave Backup: the backup of broken is late");
 		expect(late?.html).toContain("background:#f79009");
@@ -1924,6 +2103,7 @@ describe("alerts", () => {
 		await startedRun("broken", 2 * HOUR, "running");
 		await startedRun("objects", 6 * HOUR, "ok");
 		await startedRun("files", 6 * HOUR, "ok");
+		await startedRun("cache", 6 * HOUR, "ok");
 		expect(await checkBackups(env, Date.now())).toEqual({ late: false, sent: 0 });
 		expect(await alerts()).toEqual([]);
 	});

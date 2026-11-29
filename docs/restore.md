@@ -166,6 +166,20 @@ node gateweave-backup.mjs restore s3://my-backup/shop-files latest --to ./restor
 A key that can't be a path in a folder, such as one with `..` or `//` in it, stops the restore and
 says so.
 
+## Restore a KV namespace's keys
+
+A snapshot of a namespace holds every key's bytes and `kv.json`, which lists them with their
+expiration and metadata. `--to <folder>` writes both. Each value is in `files/<hash>`, where the
+hash is the lowercase hexadecimal SHA-256 of the UTF-8 key:
+
+```sh
+node gateweave-backup.mjs restore s3://my-backup/shop-cache latest --to ./restore
+```
+
+There is no write-back into KV yet. Read `kv.json`, pick the keys to bring back, and write them with
+the app or `wrangler kv key put`; an expiration in the past is already meaningless, and one in the
+future is an absolute time, not a new TTL.
+
 ## An app that seals its data under its own key
 
 The rule: **Backup copies what is there, as it is.** A dump copies a database's rows as they are

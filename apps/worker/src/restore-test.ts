@@ -4,7 +4,6 @@ import {
 	BucketIndexError,
 	bucketFile,
 	DumpError,
-	DumpLines,
 	type DumpSummary,
 	describeStatement,
 	ident,
@@ -14,13 +13,14 @@ import {
 	kvFile,
 	type Manifest,
 	objectOf,
+	planRestore,
 	Repository,
 	RepositoryError,
 	readBucketIndex,
+	readDumpLines,
 	readKvIndex,
-	restoreSql,
+	restoreSqlStream,
 	SealError,
-	summarizeDump,
 } from "@gateweave/backup-core";
 import { R2Store } from "./bindings";
 
@@ -108,23 +108,27 @@ export class RestoreTest extends DurableObject<Env> {
 		const many = manifest.files.filter((entry) => isDumpFile(entry.path)).length > 1;
 		let loaded = 0;
 		for (const entry of manifest.files) {
-			// Every file is read whole and checked against its size and hash; a dump is also restored.
+			// Every file is checked against its size and hash; a dump is also restored.
 			if (!isDumpFile(entry.path)) {
 				await repo.checkFile(entry);
 				result.size += entry.size;
 				continue;
 			}
 			try {
-				// The dump is held once, as the chunks it was stored in, and read a line at a time: the
-				// rows must go in inside one synchronous transaction, so they can't wait for the bucket.
-				const lines = new DumpLines(await repo.readFileChunks(entry));
+				// Verify the snapshot and collect its schema information before inserting any rows.
+				const plan = await planRestore(readDumpLines(repo.readCheckedFile(entry)));
 				result.size += entry.size;
-				const summary = summarizeDump(lines);
 				if (loaded > 0) await this.ctx.storage.deleteAll();
-				this.#load(lines, summary);
+				// Every chunk is authenticated again while the restore transaction reads it.
+				const statements = restoreSqlStream(readDumpLines(repo.readFile(entry)), plan);
+				try {
+					await this.#load(statements, plan.summary);
+				} finally {
+					await statements.return(undefined);
+				}
 				loaded++;
-				result.tables += summary.tables.length;
-				result.rows += summary.rows;
+				result.tables += plan.summary.tables.length;
+				result.rows += plan.summary.rows;
 			} catch (error) {
 				// In a snapshot of many objects, a failure says which one.
 				if (!many || !isFailure(error)) throw error;
@@ -149,7 +153,7 @@ export class RestoreTest extends DurableObject<Env> {
 	}
 
 	/** Restores the dump, checks what came back, and rolls the rows back. */
-	#load(lines: DumpLines, summary: DumpSummary): void {
+	async #load(statements: AsyncGenerator<string>, summary: DumpSummary): Promise<void> {
 		const sql = this.ctx.storage.sql;
 		const run = (statement: string) => {
 			try {
@@ -158,22 +162,23 @@ export class RestoreTest extends DurableObject<Env> {
 				throw new RestoreFailure(`${describeStatement(statement)} failed: ${reasonOf(error)}`);
 			}
 		};
-		const statements = restoreSql(lines);
 		// The first statement sets up the transaction the rows go in; the tables come next.
-		const setUp = statements.next();
-		let next = statements.next();
+		const setUp = await statements.next();
+		const tables: string[] = [];
+		let next = await statements.next();
+		while (!next.done && MAKES_TABLE.test(next.value)) {
+			tables.push(next.value);
+			next = await statements.next();
+		}
 		this.ctx.storage.transactionSync(() => {
-			while (!next.done && MAKES_TABLE.test(next.value)) {
-				run(next.value);
-				next = statements.next();
-			}
+			for (const statement of tables) run(statement);
 		});
 		try {
-			this.ctx.storage.transactionSync(() => {
+			await this.ctx.storage.transaction(async () => {
 				if (!setUp.done) run(setUp.value);
 				while (!next.done) {
 					run(next.value);
-					next = statements.next();
+					next = await statements.next();
 				}
 				// Foreign keys are checked at the end of the restore, which never commits: check them here.
 				const dangling = sql.exec<{ table: string }>("PRAGMA foreign_key_check").toArray();

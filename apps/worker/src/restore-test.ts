@@ -11,6 +11,7 @@ import {
 	isDumpFile,
 	KV_INDEX,
 	KvIndexError,
+	kvFile,
 	type Manifest,
 	objectOf,
 	Repository,
@@ -250,7 +251,7 @@ async function checkKv(repo: Repository, manifest: Manifest): Promise<number> {
 	const keys = readKvIndex(await repo.readWholeFile(index));
 	const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
 	for (const key of keys) {
-		const file = files.get(bucketFile(key.key));
+		const file = files.get(await kvFile(key.key));
 		if (!file || file.size !== key.size) {
 			throw new RestoreFailure(
 				`kv.json lists a key of ${key.size} bytes that the snapshot doesn't hold.`,

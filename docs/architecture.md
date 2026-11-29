@@ -99,12 +99,12 @@ is at this section's end.
   step, streamed into chunks, each at `files/<key>`, and the commit adds `bucket.json`, which lists
   every object with its metadata. One deleted after it was listed is left out. A newest snapshot
   that doesn't open is no help, so then every object is read again.
-- **A namespace makes one snapshot too.** A step lists 200 keys with their expirations and metadata,
-  and the next goes on from KV's cursor. Values are read five keys to a step: KV has no version or
-  point-in-time read, so there is nothing safe to reuse from the snapshot before, and a namespace
-  that is being written is copied as it answers rather than at one moment. Each value goes at
-  `files/<key>`, and the commit adds `kv.json`, which lists every key with its expiration and
-  metadata. One deleted after it was listed is left out.
+- **A namespace makes one snapshot too.** A step lists 200 keys with their expirations, then the
+  next page starts from KV's cursor. Values are streamed five keys to a step. KV has no version or
+  point-in-time read, so every run reads all values and copies a changing namespace as KV answers.
+  Steps seal their results before Workflows persists them. Each value uses a file named for the hash
+  of its key. The commit adds `kv.json` with the original keys, expirations and metadata. A key deleted
+  after it was listed is left out.
 - **Cloudflare Workflows** run each backup, one source after another: start, lock, back up, record,
   prune, test when due, copy when set, finish. Steps are durable and retried, so a run that stops resumes at the step it was on,
   and a failed source doesn't stop the others. The Workflow's own `schedules` start a run each night;

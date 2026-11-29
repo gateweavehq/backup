@@ -15,6 +15,7 @@ import {
 	fromUtf8,
 	generateMasterKey,
 	joinLines,
+	kvFile,
 	type ObjectStore,
 	parseMasterKey,
 	Repository,
@@ -52,6 +53,7 @@ import {
 } from "../src/bindings";
 import { releaseLock, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
+import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
 import {
 	eventFor,
@@ -151,7 +153,12 @@ type Instance = Awaited<ReturnType<typeof introspectWorkflowInstance>>;
 type Modifier = Parameters<Parameters<Instance["modify"]>[0]>[0];
 
 /** Runs the Workflow to its end and says how it ended. */
-async function backUp(id: string, params?: BackupParams, change?: (m: Modifier) => Promise<void>) {
+async function backUp(
+	id: string,
+	params?: BackupParams,
+	change?: (m: Modifier) => Promise<void>,
+	inspect?: (instance: Instance) => Promise<void>,
+) {
 	await using instance = await introspectWorkflowInstance(env.BACKUP, id);
 	await instance.modify(async (m) => {
 		await m.disableRetryDelays();
@@ -169,7 +176,10 @@ async function backUp(id: string, params?: BackupParams, change?: (m: Modifier) 
 			() => new Promise<never>(() => {}),
 		),
 	]);
-	if (ended === "complete") return { ended, output: await instance.getOutput() };
+	if (ended === "complete") {
+		await inspect?.(instance);
+		return { ended, output: await instance.getOutput() };
+	}
 	return { ended, error: await instance.getError() };
 }
 
@@ -857,7 +867,9 @@ async function filesNow(): Promise<BucketObject[]> {
 }
 
 async function fileBytes(repo: Repository, name: string, key: string) {
-	const entry = (await repo.manifest(name)).files.find((file) => file.path === `files/${key}`);
+	const manifest = await repo.manifest(name);
+	const path = manifest.source.kind === "kv" ? await kvFile(key) : `files/${key}`;
+	const entry = manifest.files.find((file) => file.path === path);
 	if (!entry) throw new Error(`The snapshot has no file for ${key}.`);
 	return repo.readWholeFile(entry);
 }
@@ -1064,7 +1076,11 @@ describe("a KV namespace", () => {
 	it("goes into one snapshot with every key's bytes, expiration and metadata", async () => {
 		const expiration = Math.floor(Date.now() / 1000) + 3600;
 		await addKv(expiration);
-		const result = await backUp("kv", { sources: ["cache"] });
+		const result = await backUp("kv", { sources: ["cache"] }, undefined, async (instance) => {
+			for (const name of ["cache: list 1", "cache: back up 1 of 1"]) {
+				expect(await instance.waitForStepResult({ name })).toMatch(/^[A-Za-z0-9_-]+$/);
+			}
+		});
 		expect(result).toEqual({
 			ended: "complete",
 			output: [
@@ -1085,9 +1101,9 @@ describe("a KV namespace", () => {
 		expect(manifest.source).toEqual({ kind: "kv", name: "cache" });
 		expect(manifest.files.map((entry) => entry.path)).toEqual([
 			"kv.json",
-			"files/Grüße 🙂",
-			"files/a/one",
-			"files/bin",
+			await kvFile("Grüße 🙂"),
+			await kvFile("a/one"),
+			await kvFile("bin"),
 		]);
 		const bytes = 5 + 3 + utf8("Grüße").length;
 		expect(manifest.meta).toEqual({ objects: 3, bytes, read: 3 });
@@ -1126,18 +1142,25 @@ describe("a KV namespace", () => {
 
 	it("leaves out a key deleted after the listing", async () => {
 		await addKv(Math.floor(Date.now() / 1000) + 3600);
+		const names = ["gone", "a/one", "bin", "Grüße 🙂"];
+		const state = await sealKvStep(
+			await kvStepKeys(env.BACKUP_KEY),
+			"kv-deleted/cache",
+			"cache: list 1",
+			{
+				keys: names.map((key) => ({ key })),
+			},
+		);
 		const result = await backUp("kv-deleted", { sources: ["cache"] }, (m) =>
-			m.mockStepResult(
-				{ name: "cache: list 1" },
-				{ keys: [{ key: "gone" }, { key: "a/one" }, { key: "bin" }, { key: "Grüße 🙂" }] },
-			),
+			m.mockStepResult({ name: "cache: list 1" }, state),
 		);
 		expect(result).toMatchObject({ ended: "complete", output: [{ status: "ok", test: "passed" }] });
 		const repo = await repository("cache");
 		const [name] = await repo.snapshots();
 		const manifest = await repo.manifest(name ?? "");
 		expect(manifest.meta).toMatchObject({ objects: 3, read: 3 });
-		expect(manifest.files.some((entry) => entry.path === "files/gone")).toBe(false);
+		const gone = await kvFile("gone");
+		expect(manifest.files.some((entry) => entry.path === gone)).toBe(false);
 	});
 
 	it("is listed a page at a time and read some keys at a time", async () => {
@@ -1154,7 +1177,7 @@ describe("a KV namespace", () => {
 
 	it("fails a restore test when kv.json lists a key the snapshot doesn't hold", async () => {
 		const repo = await Repository.init(new R2Store(env.VAULT, "crafted-kv/"), env.BACKUP_KEY);
-		const kept = await repo.writeFile("files/a", utf8("kept"));
+		const kept = await repo.writeFile(await kvFile("a"), utf8("kept"));
 		const index = await repo.writeFile(
 			"kv.json",
 			writeKvIndex([

@@ -16,6 +16,7 @@ import {
 	jsonValue,
 	KV_INDEX,
 	type KvEntry,
+	kvFile,
 	type ObjectStore,
 	objectFile,
 	parseMasterKey,
@@ -62,6 +63,7 @@ import {
 	testDue,
 } from "./catalog";
 import { CopyError, type CopyResult, copyNew, copyTarget, pruneCopy } from "./copy";
+import { kvStep, kvStepKeys } from "./kv-steps";
 import { type RestoreTestResult, testerFor, testInterval } from "./restore-test";
 import {
 	type D1Source,
@@ -166,7 +168,7 @@ interface ReadObject {
 
 /** A KV value read into the repository, and what it cost. */
 interface ReadKey {
-	object: ListedKvKey & { size: number };
+	object: KvEntry;
 	entry: FileEntry;
 	newBytes: number;
 }
@@ -267,7 +269,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 						? await this.#snapshotObjects(source, step)
 						: source.kind === "r2"
 							? await this.#snapshotBucket(source, step)
-							: await this.#snapshotNamespace(source, step);
+							: await this.#snapshotNamespace(source, step, id);
 			snapshot = record.name;
 			consistencyWarning = record.consistencyWarning;
 			await step.do(`${name}: record`, QUICK, () => recordSnapshot(db, id, record));
@@ -649,12 +651,17 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	 * metadata, in kv.json. A key deleted after it was listed is left out. KV offers no
 	 * point-in-time read, so a namespace that is being written is copied as it answers.
 	 */
-	async #snapshotNamespace(source: KvSource, step: WorkflowStep): Promise<SnapshotRecord> {
+	async #snapshotNamespace(
+		source: KvSource,
+		step: WorkflowStep,
+		run: string,
+	): Promise<SnapshotRecord> {
 		const name = source.name;
+		const keysForSteps = await kvStepKeys(this.env.BACKUP_KEY ?? "");
 		const listed: ListedKvKey[] = [];
 		let cursor: string | undefined;
 		for (let page = 1; ; page++) {
-			const found = await step.do(`${name}: list ${page}`, HEAVY, () =>
+			const found = await kvStep(step, keysForSteps, run, `${name}: list ${page}`, HEAVY, () =>
 				this.#listNamespace(source, cursor),
 			);
 			listed.push(...found.keys);
@@ -668,17 +675,16 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const read: ReadKey[] = [];
 		for (const [i, keys] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			read.push(...(await step.do(label, HEAVY, () => this.#readKeys(source, keys))));
+			read.push(
+				...(await kvStep(step, keysForSteps, run, label, HEAVY, () =>
+					this.#readKeys(source, keys),
+				)),
+			);
 		}
 		return step.do(`${name}: commit`, HEAVY, async () => {
 			const repo = await this.#repository(source);
 			const entries = read.sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
-			const keys: KvEntry[] = entries.map(({ object }) => ({
-				...object,
-				...(object.metadata === undefined
-					? {}
-					: { metadata: jsonValue(JSON.parse(object.metadata)) }),
-			}));
+			const keys = entries.map(({ object }) => object);
 			const index = await repo.writeFile(KV_INDEX, writeKvIndex(keys));
 			const files = [index.entry, ...entries.map(({ entry }) => entry)];
 			const meta = {
@@ -723,17 +729,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const repo = await this.#repository(source);
 		const read: ReadKey[] = [];
 		for (const key of keys) {
-			const found = await namespace.getWithMetadata(key.key, "arrayBuffer");
+			const found = await namespace.getWithMetadata(key.key, "stream");
 			if (found.value === null) continue;
-			const bytes = new Uint8Array(found.value);
-			const { entry, stats } = await repo.writeFile(bucketFile(key.key), bytes);
-			if (entry.size !== bytes.length) {
-				throw new Error(`A key of ${bytes.length} bytes came back with ${entry.size}.`);
-			}
-			const object: ReadKey["object"] = { key: key.key, size: bytes.length };
+			const { entry, stats } = await repo.writeFile(await kvFile(key.key), found.value);
+			const object: KvEntry = { key: key.key, size: entry.size };
 			if (key.expiration !== undefined) object.expiration = key.expiration;
 			if (found.metadata !== null && found.metadata !== undefined) {
-				object.metadata = JSON.stringify(found.metadata);
+				object.metadata = jsonValue(found.metadata);
 			}
 			read.push({ object, entry, newBytes: stats.newBytes });
 		}

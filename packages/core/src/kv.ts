@@ -1,11 +1,16 @@
-import { fromUtf8, utf8 } from "./bytes";
+import { fromUtf8, sha256Hex, utf8 } from "./bytes";
 
 /**
- * A snapshot of a KV namespace (`"kind": "kv"`) keeps each key's bytes at `files/<key>`, and
+ * A snapshot of a KV namespace (`"kind": "kv"`) keeps its values under `files/`, and
  * lists every key in `kv.json`, with the expiration and metadata KV keeps beside the bytes:
  * docs/format.md.
  */
 export const KV_INDEX = "kv.json";
+
+/** A flat, portable path even when a KV key is also another key's prefix. */
+export async function kvFile(key: string): Promise<string> {
+	return `files/${await sha256Hex(utf8(key))}`;
+}
 
 /** A JSON value, as KV metadata holds one. */
 export type JsonValue =

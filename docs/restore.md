@@ -169,7 +169,8 @@ says so.
 ## Restore a KV namespace's keys
 
 A snapshot of a namespace holds every key's bytes and `kv.json`, which lists them with their
-expiration and metadata. `--to <folder>` writes both, each value at `files/<key>`:
+expiration and metadata. `--to <folder>` writes both. Each value is in `files/<hash>`, where the
+hash is the lowercase hexadecimal SHA-256 of the UTF-8 key:
 
 ```sh
 node gateweave-backup.mjs restore s3://my-backup/shop-cache latest --to ./restore

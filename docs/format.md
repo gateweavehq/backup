@@ -115,9 +115,10 @@ order, with what R2 keeps beside the bytes, so a restore can put it back as it w
 1, "reused": 1}`, where `read` objects were read this time and `reused` ones kept the file the
 snapshot before had for them.
 
-A KV namespace's snapshot (`"kind": "kv"`) keeps each key's bytes at `files/<key>`, under its key
-as it is, and lists the keys in `kv.json`: a head line, then one key a line, in key order, with the
-expiration and metadata KV keeps beside the bytes:
+A KV namespace's snapshot (`"kind": "kv"`) keeps each key's value at `files/<hash>`. The hash is the
+lowercase hexadecimal SHA-256 of the UTF-8 key. The flat paths let a key and another key that
+starts with it restore side by side, including on case-insensitive disks. The original key appears
+in `kv.json`, a head line followed by one key a line in key order, with its expiration and metadata:
 
 ```json
 {"format":"kv-namespace","version":1,"keys":2}

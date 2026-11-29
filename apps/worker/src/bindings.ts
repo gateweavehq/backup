@@ -106,26 +106,17 @@ export function isKV(value: unknown): value is KVNamespace {
 	);
 }
 
-/** A key as KV lists it, with its expiration as an ISO time and its metadata. */
+/** A key as KV lists it, with its expiration as an ISO time. */
 export interface ListedKvKey {
 	key: string;
 	expiration?: string;
-	/** The metadata as JSON text, so a Workflow step can carry it without expanding it. */
-	metadata?: string;
 }
 
 /** A key as a snapshot lists it before its bytes are read. */
-export function describeKey(key: {
-	name: string;
-	expiration?: number;
-	metadata?: unknown;
-}): ListedKvKey {
+export function describeKey(key: { name: string; expiration?: number }): ListedKvKey {
 	const listed: ListedKvKey = { key: key.name };
 	if (key.expiration !== undefined)
 		listed.expiration = new Date(key.expiration * 1000).toISOString();
-	if (key.metadata !== undefined && key.metadata !== null) {
-		listed.metadata = JSON.stringify(key.metadata);
-	}
 	return listed;
 }
 

@@ -1922,6 +1922,57 @@ describe("the copy outside Cloudflare", () => {
 		expect(await (await Repository.open(copyOf(), env.BACKUP_KEY)).snapshots()).toHaveLength(2);
 	});
 
+	it("fails the copy when a delete refusal is not a retention lock", async () => {
+		await backUp("one", { sources: ["app"] });
+		await offsite("/__refuse", JSON.stringify((await offsite("/__objects")).keys));
+		await env.SOURCE_DB.prepare("UPDATE person SET note = 'changed' WHERE id = 2").run();
+		const result = await backUp("two", { sources: ["app"] });
+		expect(result.ended).toBe("errored");
+		expect(result.error?.message).toContain("The copy of app outside Cloudflare failed.");
+		const [, second] = await copies();
+		expect(second).toMatchObject({
+			run: "two/app",
+			status: "failed",
+			forgotten: null,
+			held_snapshots: null,
+			held_chunks: null,
+			error: expect.stringContaining("403 (AccessDenied)"),
+		});
+	});
+
+	it("warns when retention deletions stay held for three runs", async () => {
+		const now = Date.now();
+		await env.CATALOG.batch([
+			env.CATALOG.prepare(
+				`INSERT INTO run (id, instance, source, started_at, finished_at, status, forgotten, held_snapshots, deleted_chunks, held_chunks)
+				VALUES ('held-one', 'held-one', 'app', ?1, ?1, 'ok', 0, 1, 0, 2)`,
+			).bind(now - 7_200_000),
+			env.CATALOG.prepare(
+				`INSERT INTO run (id, instance, source, started_at, finished_at, status, forgotten, held_snapshots, deleted_chunks, held_chunks)
+				VALUES ('held-two', 'held-two', 'app', ?1, ?1, 'ok', 0, 1, 0, 2)`,
+			).bind(now - 3_600_000),
+		]);
+		const result = await backUp("held-warning", { sources: ["app"] }, (m) =>
+			m.mockStepResult(
+				{ name: "app: prune" },
+				{ forgotten: [], heldSnapshots: 1, deleted: 0, held: 2 },
+			),
+		);
+		expect(result).toMatchObject({
+			ended: "complete",
+			output: [
+				{
+					status: "ok",
+					retentionWarning: { runs: 3, heldSnapshots: 1, heldChunks: 2 },
+				},
+			],
+		});
+		const [alert] = await alerts();
+		expect(alert?.subject).toBe("Gateweave Backup: retention deletions are still held");
+		expect(String(alert?.text)).toContain("kept retention deletions for 3 backup runs in a row");
+		expect(String(alert?.text)).toContain("this run holds 1 snapshot and 2 chunks");
+	});
+
 	it("leaves a copy of another repository as it is", async () => {
 		await backUp("one", { sources: ["app"] });
 		const before = await keysOf(copyOf());

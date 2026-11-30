@@ -11,7 +11,7 @@ import {
 import { Chunker, type ChunkerParams, checkChunkerParams, DEFAULT_CHUNKER } from "./cdc";
 import { deriveKeys, parseMasterKey, type RepositoryKeys } from "./keys";
 import { chunkIdOf, open, SealError, seal } from "./seal";
-import type { ObjectStore } from "./store";
+import { ObjectHeldError, type ObjectStore } from "./store";
 
 /** docs/format.md, "Objects". */
 const CONFIG_KEY = "config.json";
@@ -317,7 +317,8 @@ export class Repository {
 			try {
 				await this.#store.delete(chunkKey(id));
 				stats.deleted++;
-			} catch {
+			} catch (error) {
+				if (!(error instanceof ObjectHeldError)) throw error;
 				stats.held++;
 			}
 		}

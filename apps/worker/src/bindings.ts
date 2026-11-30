@@ -1,4 +1,10 @@
-import type { BucketObject, ObjectStore, Row, SqlReader } from "@gateweave/backup-core";
+import {
+	type BucketObject,
+	ObjectHeldError,
+	type ObjectStore,
+	type Row,
+	type SqlReader,
+} from "@gateweave/backup-core";
 
 /**
  * Reads a D1 database. A batch runs as one transaction, so the statements see the same moment:
@@ -170,6 +176,14 @@ export class R2Store implements ObjectStore {
 	}
 
 	async delete(key: string) {
-		await this.#bucket.delete(this.#prefix + key);
+		try {
+			await this.#bucket.delete(this.#prefix + key);
+		} catch (error) {
+			// R2 ends a lock refusal's message with its public error code.
+			if (error instanceof Error && /\(10069\)\s*$/.test(error.message)) {
+				throw new ObjectHeldError(`The bucket's lock keeps ${key}.`);
+			}
+			throw error;
+		}
 	}
 }

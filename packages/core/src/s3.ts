@@ -1,5 +1,5 @@
 import { sha256Hex, toHex, utf8 } from "./bytes";
-import type { ObjectStore } from "./store";
+import { ObjectHeldError, type ObjectStore } from "./store";
 
 /**
  * An S3-compatible bucket: AWS Signature Version 4, and a store over it. R2, AWS S3, Backblaze B2,
@@ -185,7 +185,7 @@ export class S3Bucket implements ObjectStore {
 				last = new S3Error(`The bucket answered ${response.status} for ${what}.`);
 				await response.body?.cancel();
 			} catch (error) {
-				if (error instanceof S3Error) throw error;
+				if (error instanceof S3Error || error instanceof ObjectHeldError) throw error;
 				last = error;
 			}
 			if (attempt < ATTEMPTS) await new Promise((done) => setTimeout(done, 250 * 2 ** attempt));
@@ -198,6 +198,9 @@ export class S3Bucket implements ObjectStore {
 	async #refused(response: Response, key: string | null): Promise<never> {
 		// S3's error body says why in its `Code`, which names no data.
 		const code = /<Code>([^<]{1,64})<\/Code>/.exec(await response.text().catch(() => ""))?.[1];
+		if (response.status === 409 && code === "ObjectLockedByBucketPolicy" && key !== null) {
+			throw new ObjectHeldError(`The bucket's lock keeps ${key}.`);
+		}
 		throw new S3Error(
 			`The bucket answered ${response.status}${code ? ` (${code})` : ""} for ${key ?? "a listing"}.`,
 			response.status,

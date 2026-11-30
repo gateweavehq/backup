@@ -141,6 +141,27 @@ export async function finishRun(
 	]);
 }
 
+/** How many newest finished runs in a row still have retention deletions held, at most `limit`. */
+export async function heldRunStreak(
+	db: D1Database,
+	source: string,
+	limit: number,
+): Promise<number> {
+	const { results } = await db
+		.prepare(
+			`SELECT held_snapshots, held_chunks FROM run
+			WHERE source = ?1 AND status = 'ok' ORDER BY finished_at DESC, id DESC LIMIT ?2`,
+		)
+		.bind(source, limit)
+		.all<{ held_snapshots: number | null; held_chunks: number | null }>();
+	let streak = 0;
+	for (const row of results) {
+		if ((row.held_snapshots ?? 0) + (row.held_chunks ?? 0) === 0) break;
+		streak++;
+	}
+	return streak;
+}
+
 export async function failRun(
 	db: D1Database,
 	run: { id: string; at: number; error: string },

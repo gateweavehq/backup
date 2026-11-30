@@ -17,6 +17,7 @@ import {
 	KV_INDEX,
 	type KvEntry,
 	kvFile,
+	ObjectHeldError,
 	type ObjectStore,
 	objectFile,
 	parseMasterKey,
@@ -52,6 +53,7 @@ import {
 import {
 	failRun,
 	finishRun,
+	heldRunStreak,
 	markAlertFailed,
 	recordAlert,
 	recordCopy,
@@ -99,6 +101,8 @@ export interface SourceResult {
 	error?: string;
 	/** Why the restore test failed. */
 	testError?: string;
+	/** Retention deletions a lock has held for several finished runs in a row. */
+	retentionWarning?: { runs: number; heldSnapshots: number; heldChunks: number };
 	/** How the copy outside Cloudflare went, when COPY_TO names one. */
 	copy?: "ok" | "failed";
 	copyError?: string;
@@ -122,6 +126,9 @@ const ALERT: WorkflowStepConfig = {
 
 /** How many of an app's objects one step backs up. A step that fails backs them up again. */
 const OBJECTS_PER_STEP = 20;
+
+/** How many finished runs in a row hold retention deletions before the run warns. */
+const HELD_WARNING_RUNS = 3;
 
 /** One object's dump, written to the repository and waiting for the snapshot that names it. */
 interface ObjectPart {
@@ -241,7 +248,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				: []),
 		];
 		const asked = event.payload?.alert === true;
-		if (problems.length > 0 || asked || results.some((r) => r.consistencyWarning)) {
+		if (
+			problems.length > 0 ||
+			asked ||
+			results.some((r) => r.consistencyWarning || r.retentionWarning)
+		) {
 			await this.#alert(() => runAlert(event.instanceId, results, asked, new Date()), step);
 		}
 		try {
@@ -336,11 +347,20 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			const test = await this.#testIfDue(id, name, instance, made, step, force);
 			// Still under the lock, so the vault doesn't change while it is copied.
 			const copy = await this.#copyIfSet(id, source, instance, step);
-			await step.do(`${name}: finish`, QUICK, async () => {
+			const heldRuns = await step.do(`${name}: finish`, QUICK, async () => {
 				await finishRun(db, { id, source: name, at: Date.now(), ...pruned });
+				const streak = await heldRunStreak(db, name, HELD_WARNING_RUNS);
 				await releaseLock(db, name, instance);
+				return streak;
 			});
 			const result: SourceResult = { source: name, status: "ok", snapshot };
+			if (heldRuns >= HELD_WARNING_RUNS) {
+				result.retentionWarning = {
+					runs: heldRuns,
+					heldSnapshots: pruned.heldSnapshots,
+					heldChunks: pruned.held,
+				};
+			}
 			if (consistencyWarning) result.consistencyWarning = consistencyWarning;
 			if (test) result.test = test.passed ? "passed" : "failed";
 			if (test?.error) result.testError = test.error;
@@ -942,7 +962,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			try {
 				await repo.forget(name);
 				forgotten.push(name);
-			} catch {
+			} catch (error) {
+				if (!(error instanceof ObjectHeldError)) throw error;
 				heldSnapshots++;
 			}
 		}

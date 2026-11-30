@@ -1,5 +1,6 @@
 import {
 	fromUtf8,
+	ObjectHeldError,
 	type ObjectStore,
 	parseS3Url,
 	Repository,
@@ -164,7 +165,8 @@ export async function pruneCopy(
 		try {
 			await copy.forget(name);
 			forgotten++;
-		} catch {
+		} catch (error) {
+			if (!(error instanceof ObjectHeldError)) throw error;
 			heldSnapshots++;
 		}
 	}

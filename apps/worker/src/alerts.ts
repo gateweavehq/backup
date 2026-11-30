@@ -244,14 +244,21 @@ export function runAlert(
 		...(uncopied.length > 0 ? [`the copy of ${list(uncopied)} outside Cloudflare failed`] : []),
 	];
 	const items = results.map((r): AlertItem => {
-		const { source, consistencyWarning } = r;
+		const { source, consistencyWarning, retentionWarning } = r;
 		const withWarning = (detail: string): string => {
-			if (!consistencyWarning) return detail;
-			const affected =
-				consistencyWarning.kind === "d1"
-					? "this database"
-					: `${consistencyWarning.affectedObjects} Durable ${consistencyWarning.affectedObjects === 1 ? "Object" : "Objects"}`;
-			return `${detail} Point-in-time consistency was not verified for ${affected}.`;
+			let text = detail;
+			if (consistencyWarning) {
+				const affected =
+					consistencyWarning.kind === "d1"
+						? "this database"
+						: `${consistencyWarning.affectedObjects} Durable ${consistencyWarning.affectedObjects === 1 ? "Object" : "Objects"}`;
+				text += ` Point-in-time consistency was not verified for ${affected}.`;
+			}
+			if (retentionWarning) {
+				const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+				text += ` A bucket lock has kept retention deletions for ${retentionWarning.runs} backup runs in a row; this run holds ${count(retentionWarning.heldSnapshots, "snapshot")} and ${count(retentionWarning.heldChunks, "chunk")}. Storage stays higher until their retention ends.`;
+			}
+			return text;
 		};
 		if (r.status === "failed") {
 			const detail = withWarning("The backup failed. The snapshots made before it stay.");
@@ -286,19 +293,23 @@ export function runAlert(
 		const copied = r.copy === "ok" ? `${tested ? "," : ""} and copied outside Cloudflare` : "";
 		return {
 			source,
-			label: "Backed up",
-			tone: "good",
+			label: retentionWarning ? "Held" : "Backed up",
+			tone: retentionWarning ? "late" : "good",
 			detail: withWarning(`${snapshot}${tested}${copied}.`),
 		};
 	});
-	const warned = results.some((r) => r.consistencyWarning);
+	const consistencyWarned = results.some((r) => r.consistencyWarning);
+	const retentionWarned = results.some((r) => r.retentionWarning);
+	const warned = consistencyWarned || retentionWarned;
 	const testAlert = asked && problems.length === 0 && !warned;
 	const heading =
 		problems.length > 0
 			? problems.join(", and ")
-			: warned
-				? "point-in-time consistency was not verified"
-				: "every backup was made";
+			: retentionWarned
+				? "retention deletions are still held"
+				: consistencyWarned
+					? "point-in-time consistency was not verified"
+					: "every backup was made";
 	const message: AlertMessage = {
 		tone: problems.length > 0 ? "bad" : warned ? "late" : "good",
 		heading: `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`,

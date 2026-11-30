@@ -51,7 +51,7 @@ import {
 	objectReader,
 	R2Store,
 } from "../src/bindings";
-import { releaseLock, takeLock } from "../src/catalog";
+import { recordAlert, releaseLock, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
 import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
@@ -261,6 +261,25 @@ describe("a backup run", () => {
 			expect.objectContaining({ source: "app", name, row_count: 3, forgotten_at: null }),
 		]);
 		expect((await env.CATALOG.prepare("SELECT * FROM lock").all()).results).toEqual([]);
+	});
+
+	it("alerts when SOURCES can't be read", async () => {
+		const original = env.SOURCES;
+		(env as { SOURCES: unknown }).SOURCES = "not json";
+		let result: Awaited<ReturnType<typeof backUp>>;
+		try {
+			result = await backUp("bad-sources");
+		} finally {
+			(env as { SOURCES: unknown }).SOURCES = original;
+		}
+		expect(result.ended).toBe("errored");
+		expect(result.error?.message).toContain("SOURCES can't be read: SOURCES is not JSON.");
+
+		const [alert] = await alerts();
+		expect(alert).toMatchObject({ key: "run:bad-sources", error: null });
+		expect(alert?.subject).toBe("Gateweave Backup: the backup settings can't be read");
+		expect(String(alert?.text)).toContain("SOURCES can't be read: SOURCES is not JSON.");
+		expect(String(alert?.text)).toContain("No backup can start");
 	});
 
 	it("restores a row longer than D1 takes in one statement", async () => {
@@ -2055,6 +2074,33 @@ describe("alerts", () => {
 		// Once a day, however often the check runs.
 		expect(await checkBackups(env, Date.now())).toEqual({ late: true, sent: 0 });
 		expect(await alerts()).toHaveLength(1);
+	});
+
+	it("alert malformed SOURCES and still retry earlier alerts", async () => {
+		await recordAlert(
+			env.CATALOG,
+			runAlert(
+				"before-bad-sources",
+				[{ source: "app", status: "failed", error: "The database is missing." }],
+				false,
+				new Date(),
+			),
+			Date.now() - 1000,
+		);
+		const brokenEnv = { ...env, SOURCES: "not json" } as unknown as typeof env;
+		const controller = createScheduledController({ scheduledTime: Date.now(), cron: "17 9 * * *" });
+		await expect(worker.scheduled(controller, brokenEnv)).rejects.toThrow("SOURCES is not JSON.");
+
+		const rows = await alerts();
+		const day = new Date().toISOString().slice(0, 10);
+		const config = rows.find((row) => row.key === `late:${day}`);
+		expect(config?.subject).toBe("Gateweave Backup: the backup settings can't be read");
+		expect(String(config?.text)).toContain("SOURCES can't be read: SOURCES is not JSON.");
+		expect(String(config?.text)).toContain("Earlier alerts are retried meanwhile.");
+		expect(rows.find((row) => row.key === "run:before-bad-sources")).toMatchObject({
+			sent_to: "",
+			error: null,
+		});
 	});
 
 	it("read as a card in HTML, with every value they quote escaped", async () => {

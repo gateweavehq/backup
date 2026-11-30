@@ -46,9 +46,7 @@ npx wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
 
 Retention still runs under a lock. What it would delete before the lock allows is left for a later
 run, and the catalog counts it as held. Only the store's explicit lock refusal counts that way: a
-permission or transient failure fails the run instead. If deletions stay held for three finished
-runs in a row, the run warns, because even an intentional lock keeps storage higher until its
-retention ends.
+permission or transient failure fails the run instead.
 
 ## 3. The sources
 

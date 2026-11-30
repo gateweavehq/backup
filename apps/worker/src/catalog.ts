@@ -118,14 +118,24 @@ export async function finishRun(
 		id: string;
 		source: string;
 		at: number;
-		forgotten: string[];
+		/** Snapshot names the vault still holds after the prune. */
+		remaining: string[];
 		heldSnapshots: number;
 		deleted: number;
 		held: number;
 	},
+	lockHolder: string,
 ): Promise<void> {
+	// A retried prune may have forgotten a manifest before it failed. Reconcile from what the vault
+	// still holds rather than trusting the attempt's list, which the retry can no longer reconstruct.
+	const open = await db
+		.prepare("SELECT name FROM snapshot WHERE source = ?1 AND forgotten_at IS NULL")
+		.bind(run.source)
+		.all<{ name: string }>();
+	const remaining = new Set(run.remaining);
+	const forgotten = open.results.map(({ name }) => name).filter((name) => !remaining.has(name));
 	await db.batch([
-		...run.forgotten.map((name) =>
+		...forgotten.map((name) =>
 			db
 				.prepare(
 					"UPDATE snapshot SET forgotten_at = ?3 WHERE source = ?1 AND name = ?2 AND forgotten_at IS NULL",
@@ -137,29 +147,9 @@ export async function finishRun(
 				`UPDATE run SET status = 'ok', finished_at = ?2, forgotten = ?3, held_snapshots = ?4,
 				deleted_chunks = ?5, held_chunks = ?6 WHERE id = ?1`,
 			)
-			.bind(run.id, run.at, run.forgotten.length, run.heldSnapshots, run.deleted, run.held),
+			.bind(run.id, run.at, forgotten.length, run.heldSnapshots, run.deleted, run.held),
+		db.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2").bind(run.source, lockHolder),
 	]);
-}
-
-/** How many newest finished runs in a row still have retention deletions held, at most `limit`. */
-export async function heldRunStreak(
-	db: D1Database,
-	source: string,
-	limit: number,
-): Promise<number> {
-	const { results } = await db
-		.prepare(
-			`SELECT held_snapshots, held_chunks FROM run
-			WHERE source = ?1 AND status = 'ok' ORDER BY finished_at DESC, id DESC LIMIT ?2`,
-		)
-		.bind(source, limit)
-		.all<{ held_snapshots: number | null; held_chunks: number | null }>();
-	let streak = 0;
-	for (const row of results) {
-		if ((row.held_snapshots ?? 0) + (row.held_chunks ?? 0) === 0) break;
-		streak++;
-	}
-	return streak;
 }
 
 export async function failRun(

@@ -115,9 +115,7 @@ is at this section's end.
 - **Only a lock refusal is held.** R2's `10069` and S3's `409 ObjectLockedByBucketPolicy` mean a
   bucket lock still keeps an object, and only those refusals are counted as held. A transient
   failure, a permission error or a bug is thrown again, so the step retries and a lasting failure
-  fails the run instead of looking like retention. When the newest three finished runs of a source
-  still hold deletions, the next run warns: the lock may be intentional, but the extra storage is
-  then visible instead of silent.
+  fails the run instead of looking like retention.
 - **A lock per source.** Pruning deletes the chunks no manifest names, so it must never meet a run
   that has found a chunk stored and not yet written its manifest. A run takes the source's lock
   before its first write and gives it back after its last; one that dies frees it 12 hours after

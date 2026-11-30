@@ -16,6 +16,7 @@ import {
 	generateMasterKey,
 	joinLines,
 	kvFile,
+	ObjectHeldError,
 	type ObjectStore,
 	parseMasterKey,
 	Repository,
@@ -396,6 +397,116 @@ describe("a backup run", () => {
 		expect(forgotten).toEqual(expect.any(Number));
 	});
 
+	it("maps only R2's lock refusal to a held object", async () => {
+		const locked = new R2Store(
+			{
+				delete: async () => {
+					throw new Error("delete failed: object is locked (10069)");
+				},
+			} as unknown as R2Bucket,
+			"app/",
+		);
+		await expect(locked.delete("snapshots/one")).rejects.toBeInstanceOf(ObjectHeldError);
+
+		const refused = new R2Store(
+			{
+				delete: async () => {
+					throw new Error("delete failed: access denied");
+				},
+			} as unknown as R2Bucket,
+			"app/",
+		);
+		await expect(refused.delete("snapshots/one")).rejects.toThrow("access denied");
+	});
+
+	it("counts deletions a documented bucket lock holds, without warning every night", async () => {
+		await backUp("locked-one", { sources: ["app"] });
+		const original = R2Store.prototype.delete;
+		using spy = vi.spyOn(R2Store.prototype, "delete").mockImplementation(async function (
+			this: R2Store,
+			key,
+		) {
+			if (key.startsWith("snapshots/") || key.startsWith("data/")) {
+				// docs/deploy.md recommends a 30-day lock; the default policy prunes inside it.
+				throw new ObjectHeldError("The bucket lock keeps it.");
+			}
+			return original.call(this, key);
+		});
+		for (const id of ["locked-two", "locked-three", "locked-four"]) {
+			await env.SOURCE_DB.prepare("UPDATE person SET note = 'changed again' WHERE id = 2").run();
+			const result = await backUp(id, { sources: ["app"] });
+			expect(result.ended).toBe("complete");
+		}
+		expect(spy).toHaveBeenCalled();
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({
+				id: "locked-four/app",
+				status: "ok",
+				held_snapshots: 3,
+				held_chunks: 0,
+			}),
+		);
+		expect(await alerts()).toEqual([]);
+	});
+
+	it("fails when a vault delete refusal is not a retention lock", async () => {
+		await backUp("refused-one", { sources: ["app"] });
+		const repo = await repository();
+		const [first] = await repo.snapshots();
+		await env.SOURCE_DB.prepare("UPDATE person SET note = 'changed' WHERE id = 2").run();
+		const original = R2Store.prototype.delete;
+		using spy = vi.spyOn(R2Store.prototype, "delete").mockImplementation(async function (
+			this: R2Store,
+			key,
+		) {
+			if (key.startsWith("snapshots/")) throw new Error("delete failed: access denied");
+			return original.call(this, key);
+		});
+		const result = await backUp("refused-two", { sources: ["app"] });
+		expect(spy).toHaveBeenCalled();
+		expect(result.ended).toBe("errored");
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({
+				id: "refused-two/app",
+				status: "failed",
+				error: expect.stringContaining("access denied"),
+			}),
+		);
+		expect(await repo.snapshots()).toContain(first);
+		expect(
+			await env.CATALOG.prepare("SELECT forgotten_at FROM snapshot WHERE name = ?1")
+				.bind(first ?? "")
+				.first("forgotten_at"),
+		).toBeNull();
+	});
+
+	it("reconciles a snapshot forgotten before a prune step failed and retried", async () => {
+		await backUp("retry-one", { sources: ["app"] });
+		const [first] = await (await repository()).snapshots();
+		await env.SOURCE_DB.prepare("UPDATE person SET note = 'changed' WHERE id = 2").run();
+		const original = R2Store.prototype.delete;
+		let calls = 0;
+		using spy = vi.spyOn(R2Store.prototype, "delete").mockImplementation(async function (
+			this: R2Store,
+			key,
+		) {
+			calls++;
+			if (calls === 2) throw new Error("transient delete failure");
+			return original.call(this, key);
+		});
+		const result = await backUp("retry-two", { sources: ["app"] });
+		expect(spy).toHaveBeenCalled();
+		expect(result.ended).toBe("complete");
+		expect(
+			await env.CATALOG.prepare("SELECT forgotten_at FROM snapshot WHERE name = ?1")
+				.bind(first ?? "")
+				.first("forgotten_at"),
+		).toEqual(expect.any(Number));
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({ id: "retry-two/app", status: "ok", forgotten: 1 }),
+		);
+	});
+
 	it("backs up every source when none are named, and fails at the end if one did", async () => {
 		const result = await backUp("all");
 		expect(result.ended).toBe("errored");
@@ -619,7 +730,7 @@ describe("a backup run", () => {
 		const donor = await backUp("prune-lock-fixture", { sources: ["app"] }, (m) =>
 			m.mockStepResult(
 				{ name: "app: prune" },
-				{ forgotten: [], heldSnapshots: 0, deleted: 0, held: 0 },
+				{ remaining: [first], heldSnapshots: 0, deleted: 0, held: 0 },
 			),
 		);
 		expect(donor.ended).toBe("complete");
@@ -696,7 +807,7 @@ describe("a backup run", () => {
 				await m.mockStepResult({ name: "app: back up" }, made);
 				await m.mockStepResult(
 					{ name: "app: prune" },
-					{ forgotten: [], heldSnapshots: 0, deleted: 0, held: 0 },
+					{ remaining: [made.name], heldSnapshots: 0, deleted: 0, held: 0 },
 				);
 				await m.mockStepResult({ name: "app: test due" }, false);
 				await m.mockStepResult(
@@ -1938,39 +2049,6 @@ describe("the copy outside Cloudflare", () => {
 			held_chunks: null,
 			error: expect.stringContaining("403 (AccessDenied)"),
 		});
-	});
-
-	it("warns when retention deletions stay held for three runs", async () => {
-		const now = Date.now();
-		await env.CATALOG.batch([
-			env.CATALOG.prepare(
-				`INSERT INTO run (id, instance, source, started_at, finished_at, status, forgotten, held_snapshots, deleted_chunks, held_chunks)
-				VALUES ('held-one', 'held-one', 'app', ?1, ?1, 'ok', 0, 1, 0, 2)`,
-			).bind(now - 7_200_000),
-			env.CATALOG.prepare(
-				`INSERT INTO run (id, instance, source, started_at, finished_at, status, forgotten, held_snapshots, deleted_chunks, held_chunks)
-				VALUES ('held-two', 'held-two', 'app', ?1, ?1, 'ok', 0, 1, 0, 2)`,
-			).bind(now - 3_600_000),
-		]);
-		const result = await backUp("held-warning", { sources: ["app"] }, (m) =>
-			m.mockStepResult(
-				{ name: "app: prune" },
-				{ forgotten: [], heldSnapshots: 1, deleted: 0, held: 2 },
-			),
-		);
-		expect(result).toMatchObject({
-			ended: "complete",
-			output: [
-				{
-					status: "ok",
-					retentionWarning: { runs: 3, heldSnapshots: 1, heldChunks: 2 },
-				},
-			],
-		});
-		const [alert] = await alerts();
-		expect(alert?.subject).toBe("Gateweave Backup: retention deletions are still held");
-		expect(String(alert?.text)).toContain("kept retention deletions for 3 backup runs in a row");
-		expect(String(alert?.text)).toContain("this run holds 1 snapshot and 2 chunks");
 	});
 
 	it("leaves a copy of another repository as it is", async () => {

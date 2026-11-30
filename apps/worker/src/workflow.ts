@@ -32,7 +32,8 @@ import {
 	writeBucketIndex,
 	writeKvIndex,
 } from "@gateweave/backup-core";
-import { type Alert, AlertConfigError, runAlert, sendAlert } from "./alerts";
+import { when } from "./alert-message";
+import { type Alert, AlertConfigError, runAlert, sendAlert, sourcesConfigAlert } from "./alerts";
 import {
 	type BackupService,
 	d1Reader,
@@ -66,6 +67,7 @@ import { CopyError, type CopyResult, copyNew, copyTarget, pruneCopy } from "./co
 import { kvStep, kvStepKeys } from "./kv-steps";
 import { type RestoreTestResult, testerFor, testInterval } from "./restore-test";
 import {
+	ConfigError,
 	type D1Source,
 	type KvSource,
 	type ObjectsSource,
@@ -185,7 +187,43 @@ const HEAVY: WorkflowStepConfig = {
  */
 export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undefined> {
 	override async run(event: Readonly<WorkflowEvent<BackupParams | undefined>>, step: WorkflowStep) {
-		const sources = pickSources(parseSources(this.env.SOURCES), event.payload?.sources);
+		// A step that throws NonRetryableError ends the instance before the alert can be written,
+		// so a bad setting comes back as a value and the run throws after the alert.
+		const read = await step.do("sources", QUICK, async () => {
+			let parsed: Source[];
+			try {
+				parsed = parseSources(this.env.SOURCES);
+			} catch (error) {
+				if (error instanceof ConfigError) {
+					return {
+						kind: "bad-config" as const,
+						message: `SOURCES can't be read: ${error.message}`,
+					};
+				}
+				throw error;
+			}
+			try {
+				return { kind: "sources" as const, sources: pickSources(parsed, event.payload?.sources) };
+			} catch (error) {
+				if (error instanceof ConfigError)
+					return { kind: "bad-names" as const, message: error.message };
+				throw error;
+			}
+		});
+		if (read.kind === "bad-config") {
+			await this.#alert(
+				() =>
+					sourcesConfigAlert(
+						`run:${event.instanceId}`,
+						read.message,
+						`Backup run · ${when(new Date())}`,
+					),
+				step,
+			);
+			throw new Error(read.message);
+		}
+		if (read.kind === "bad-names") throw new ConfigError(read.message);
+		const sources = read.sources;
 		const results: SourceResult[] = [];
 		const force = event.payload?.test === true;
 		for (const source of sources) {

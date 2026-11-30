@@ -161,7 +161,9 @@ is at this section's end.
   one that asks for it (`"alert": true`). The Worker's own cron checks each morning, six hours after
   the nightly run, that every source's newest backup started in the last 26 hours and hasn't been
   going for over 5, and alerts if not: that catches the runs that never got far enough to send their
-  own. An alert goes by email through Email Service's binding, as text and as an HTML card with no
+  own. If `SOURCES` itself can't be read, the run and the morning check alert that setting instead;
+  the check still retries earlier alerts before its cron fails. An alert goes by email through
+  Email Service's binding, as text and as an HTML card with no
   images or links to load, and to a webhook signed as Standard
   Webhooks signs one, whichever are set up. It is written to the catalog under its key
   (`run:<instance>` or `late:<day>`) before it is sent and marked when it has gone, so a retried step

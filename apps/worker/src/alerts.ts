@@ -8,7 +8,7 @@ import {
 	recordAlert,
 	unsentAlerts,
 } from "./catalog";
-import { parseSources } from "./sources";
+import { ConfigError, parseSources } from "./sources";
 import { reportLate } from "./track";
 import type { SourceResult } from "./workflow";
 
@@ -207,6 +207,27 @@ function compose(key: string, message: AlertMessage, suffix = ""): Alert {
 	return { key, subject, text: renderText(message), html: renderHtml(message, subject) };
 }
 
+/** The alert for a SOURCES setting neither the run nor the daily check can read. */
+export function sourcesConfigAlert(key: string, error: string, meta: string): Alert {
+	return compose(key, {
+		tone: "bad",
+		heading: "the backup settings can't be read",
+		meta,
+		items: [
+			{
+				source: "settings",
+				label: "Bad setting",
+				tone: "bad",
+				detail: "No backup can start, and lateness can't be checked, until SOURCES is fixed.",
+				error,
+			},
+		],
+		more: {
+			text: "Fix SOURCES in the Worker's variables, then deploy again. Earlier alerts are retried meanwhile.",
+		},
+	});
+}
+
 /** The alert for a run with a failure or warning, or that asked for one. */
 export function runAlert(
 	instance: string,
@@ -394,8 +415,22 @@ const RETRY_MS = 3 * 24 * HOUR_MS;
  * Throws when one doesn't go, so the cron's run shows as failed.
  */
 export async function checkBackups(env: Env, now: number, send: typeof fetch = fetch) {
-	const states = await sourceLateness(env, now);
-	const late = alertForLateness(states, now);
+	let states: SourceLateness[] = [];
+	let late: Alert | undefined;
+	let configError: ConfigError | undefined;
+	try {
+		states = await sourceLateness(env, now);
+		late = alertForLateness(states, now);
+	} catch (error) {
+		if (!(error instanceof ConfigError)) throw error;
+		configError = error;
+		const day = new Date(now).toISOString().slice(0, 10);
+		late = sourcesConfigAlert(
+			`late:${day}`,
+			`SOURCES can't be read: ${error.message}`,
+			`Daily check · ${when(now)}`,
+		);
+	}
 	if (late) await recordAlert(env.CATALOG, late, now);
 	const due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
 	const errors: string[] = [];
@@ -414,6 +449,7 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 		// Reporting is beside the check. A row that was queued stays unsent for the next one.
 	}
 	if (errors.length > 0) throw new Error(`Alerts weren't sent. ${errors.join(" ")}`);
+	if (configError) throw configError;
 	return { late: late !== undefined, sent: due.length };
 }
 

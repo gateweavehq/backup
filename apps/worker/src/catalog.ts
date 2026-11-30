@@ -7,7 +7,7 @@ import type { Alert } from "./alerts";
 import type { CopyResult } from "./copy";
 import type { RestoreTestResult } from "./restore-test";
 
-/** Long enough for any run; a run that died holding the lock frees it when this runs out. */
+/** Long enough for any step; a run that dies frees its lock after its last renewal runs out. */
 export const LEASE_MS = 12 * 60 * 60 * 1000;
 
 const ERROR_LENGTH = 1000;

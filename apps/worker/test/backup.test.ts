@@ -51,7 +51,7 @@ import {
 	objectReader,
 	R2Store,
 } from "../src/bindings";
-import { LEASE_MS, releaseLock, renewLock, takeLock } from "../src/catalog";
+import { LEASE_MS, releaseLock, renewLock, type SnapshotRecord, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
 import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
@@ -180,6 +180,53 @@ async function backUp(
 		await inspect?.(instance);
 		return { ended, output: await instance.getOutput() };
 	}
+	return { ended, error: await instance.getError() };
+}
+
+/** The backup record a real snapshot in the repository would have produced. */
+async function recordOf(repo: Repository, name: string): Promise<SnapshotRecord> {
+	const manifest = await repo.manifest(name);
+	const { tables, rows, empty } = manifest.meta;
+	if (typeof tables !== "number" || typeof rows !== "number" || !Array.isArray(empty)) {
+		throw new Error("The snapshot's manifest doesn't have a database's counts.");
+	}
+	return {
+		source: "app",
+		name,
+		created: manifest.created,
+		tables,
+		rows,
+		size: manifest.files.reduce((sum, file) => sum + file.size, 0),
+		newBytes: 0,
+		empty: empty.filter((table): table is string => typeof table === "string"),
+	};
+}
+
+/** Runs an app backup, changes its lock after the lock step, and says how the run ended. */
+async function backUpAfterLock(
+	id: string,
+	changeLock: () => Promise<void>,
+	change?: (m: Modifier) => Promise<void>,
+) {
+	await using instance = await introspectWorkflowInstance(env.BACKUP, id);
+	await instance.modify(async (m) => {
+		await m.disableRetryDelays();
+		await change?.(m);
+	});
+	await env.BACKUP.create({ id, params: { sources: ["app"] } });
+	await instance.waitForStepResult({ name: "app: lock" });
+	await changeLock();
+	const ended = await Promise.race([
+		instance.waitForStatus("complete").then(
+			() => "complete" as const,
+			() => new Promise<never>(() => {}),
+		),
+		instance.waitForStatus("errored").then(
+			() => "errored" as const,
+			() => new Promise<never>(() => {}),
+		),
+	]);
+	if (ended === "complete") return { ended, output: await instance.getOutput() };
 	return { ended, error: await instance.getError() };
 }
 
@@ -533,6 +580,148 @@ describe("a backup run", () => {
 		expect(
 			await env.CATALOG.prepare("SELECT holder FROM lock WHERE source = 'files'").first(),
 		).toEqual({ holder: "manual" });
+	});
+
+	it("stops before prune when another holder takes the lock after commit", async () => {
+		await backUp("before-prune-lock-loss", { sources: ["app"] });
+		const repo = await repository();
+		const [first] = await repo.snapshots();
+		if (!first) throw new Error("No first snapshot was made.");
+		await env.SOURCE_DB.prepare(
+			"INSERT INTO person (id, email, note, big, avatar) VALUES (4, 'x@example.com', '', 0, X'')",
+		).run();
+		const donor = await backUp("prune-lock-fixture", { sources: ["app"] }, (m) =>
+			m.mockStepResult(
+				{ name: "app: prune" },
+				{ forgotten: [], heldSnapshots: 0, deleted: 0, held: 0 },
+			),
+		);
+		expect(donor.ended).toBe("complete");
+		const snapshots = await repo.snapshots();
+		const second = snapshots.find((name) => name !== first);
+		if (!second) throw new Error("No second snapshot was made.");
+		const made = await recordOf(repo, second);
+		await env.CATALOG.prepare(
+			"INSERT INTO lock (source, holder, until) VALUES ('app', 'manual', ?1)",
+		)
+			.bind(Date.now() + 3_600_000)
+			.run();
+		const result = await backUpAfterLock(
+			"prune-lock-loss",
+			async () => {
+				await env.CATALOG.prepare("UPDATE lock SET holder = 'manual' WHERE source = 'app'").run();
+			},
+			async (m) => {
+				await m.mockStepResult({ name: "app: lock" }, true);
+				await m.mockStepResult({ name: "app: back up" }, made);
+				await m.mockStepResult({ name: "app: test due" }, false);
+				await m.mockStepResult({ name: "app: copy 1" }, { copied: 1, bytes: 1, done: true });
+				await m.mockStepResult(
+					{ name: "app: copy prune" },
+					{ snapshots: 1, forgotten: 0, heldSnapshots: 0, deleted: 0, held: 0 },
+				);
+			},
+		);
+
+		expect(result.ended).toBe("errored");
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({
+				id: "prune-lock-loss/app",
+				status: "failed",
+				error: expect.stringContaining("Lost the lock"),
+			}),
+		);
+		expect(await repo.snapshots()).toContain(first);
+		expect(
+			await env.CATALOG.prepare("SELECT forgotten_at FROM snapshot WHERE name = ?1")
+				.bind(first)
+				.first("forgotten_at"),
+		).toBeNull();
+		expect(
+			await env.CATALOG.prepare("SELECT holder FROM lock WHERE source = 'app'").first(),
+		).toEqual({ holder: "manual" });
+	});
+
+	it("fails the source when the lock is lost before the copy", async () => {
+		await backUp("before-copy-lock-loss", { sources: ["app"] });
+		await env.CATALOG.prepare("DELETE FROM lock").run();
+		await env.CATALOG.prepare(
+			"INSERT INTO lock (source, holder, until) VALUES ('app', 'manual', ?1)",
+		)
+			.bind(Date.now() + 3_600_000)
+			.run();
+		const made = {
+			source: "app",
+			name: "mocked-before-copy",
+			created: new Date().toISOString(),
+			tables: 1,
+			rows: 3,
+			size: 1,
+			newBytes: 1,
+			empty: [],
+		};
+		const result = await backUpAfterLock(
+			"copy-lock-loss",
+			async () => {
+				await env.CATALOG.prepare("UPDATE lock SET holder = 'manual' WHERE source = 'app'").run();
+			},
+			async (m) => {
+				await m.mockStepResult({ name: "app: lock" }, true);
+				await m.mockStepResult({ name: "app: back up" }, made);
+				await m.mockStepResult(
+					{ name: "app: prune" },
+					{ forgotten: [], heldSnapshots: 0, deleted: 0, held: 0 },
+				);
+				await m.mockStepResult({ name: "app: test due" }, false);
+				await m.mockStepResult(
+					{ name: "app: copy prune" },
+					{ snapshots: 1, forgotten: 0, heldSnapshots: 0, deleted: 0, held: 0 },
+				);
+			},
+		);
+
+		expect(result.ended).toBe("errored");
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({
+				id: "copy-lock-loss/app",
+				status: "failed",
+				error: expect.stringContaining("Lost the lock"),
+			}),
+		);
+	});
+
+	it("stops when the run's own lease expires with nobody taking it", async () => {
+		await env.CATALOG.prepare(
+			"INSERT INTO lock (source, holder, until) VALUES ('app', 'expired-lease', 1)",
+		).run();
+		const made = {
+			source: "app",
+			name: "mocked-expired-lease",
+			created: new Date().toISOString(),
+			tables: 1,
+			rows: 3,
+			size: 1,
+			newBytes: 1,
+			empty: [],
+		};
+		const result = await backUpAfterLock(
+			"expired-lease",
+			async () => {
+				await env.CATALOG.prepare("UPDATE lock SET until = 1 WHERE source = 'app'").run();
+			},
+			async (m) => {
+				await m.mockStepResult({ name: "app: lock" }, true);
+				await m.mockStepResult({ name: "app: back up" }, made);
+			},
+		);
+		expect(result.ended).toBe("errored");
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({
+				id: "expired-lease/app",
+				status: "failed",
+				error: expect.stringContaining("Lost the lock"),
+			}),
+		);
 	});
 
 	it("takes over a lock whose run died", async () => {

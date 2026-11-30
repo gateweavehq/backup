@@ -51,7 +51,7 @@ import {
 	objectReader,
 	R2Store,
 } from "../src/bindings";
-import { releaseLock, takeLock } from "../src/catalog";
+import { LEASE_MS, releaseLock, renewLock, takeLock } from "../src/catalog";
 import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
 import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
@@ -463,6 +463,76 @@ describe("a backup run", () => {
 		expect([first.ended, second.ended].filter((end) => end === "complete")).toHaveLength(ok.length);
 		expect(await (await repository()).snapshots()).toHaveLength(ok.length);
 		expect((await env.CATALOG.prepare("SELECT * FROM lock").all()).results).toEqual([]);
+	});
+
+	it("renews only the holder's unexpired lock", async () => {
+		const now = Date.now();
+		expect(await takeLock(env.CATALOG, "app", "holder", now)).toBe(true);
+		expect(await renewLock(env.CATALOG, "app", "holder", now + 1000)).toBe(true);
+		const renewed = await env.CATALOG.prepare("SELECT until FROM lock WHERE source = 'app'").first(
+			"until",
+		);
+		expect(renewed).toBe(now + 1000 + LEASE_MS);
+
+		expect(await renewLock(env.CATALOG, "app", "other", now + 2000)).toBe(false);
+		expect(
+			await env.CATALOG.prepare("SELECT until FROM lock WHERE source = 'app'").first("until"),
+		).toBe(renewed);
+		await env.CATALOG.prepare("UPDATE lock SET until = ?1 WHERE source = 'app'")
+			.bind(now + 1999)
+			.run();
+		expect(await renewLock(env.CATALOG, "app", "holder", now + 2000)).toBe(false);
+	});
+
+	it("stops without pruning when another run takes the expired lock mid-run", async () => {
+		const keys = Array.from({ length: 105 }, (_, i) => `lock/${String(i).padStart(3, "0")}`);
+		for (const key of keys) await env.FILES.put(key, `first-${key}`);
+		await backUp("before-lock-loss", { sources: ["files"] });
+		const repo = await repository("files");
+		const [first] = await repo.snapshots();
+		if (!first) throw new Error("No first snapshot was made.");
+		for (const key of keys) await env.FILES.put(key, `second-${key}`);
+
+		await using instance = await introspectWorkflowInstance(env.BACKUP, "lock-lost");
+		await instance.modify(async (m) => {
+			await m.disableRetryDelays();
+		});
+		await env.BACKUP.create({ id: "lock-lost", params: { sources: ["files"] } });
+		await instance.waitForStepResult({ name: "files: list 1" });
+		await env.CATALOG.prepare(
+			"UPDATE lock SET holder = 'manual', until = ?1 WHERE source = 'files'",
+		)
+			.bind(Date.now() + 3_600_000)
+			.run();
+		const ended = await Promise.race([
+			instance.waitForStatus("complete").then(
+				() => "complete" as const,
+				() => new Promise<never>(() => {}),
+			),
+			instance.waitForStatus("errored").then(
+				() => "errored" as const,
+				() => new Promise<never>(() => {}),
+			),
+		]);
+
+		expect(ended).toBe("errored");
+		const row = await env.CATALOG.prepare(
+			"SELECT status, error FROM run WHERE id = 'lock-lost/files'",
+		).first();
+		expect(row).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("Lost the lock"),
+		});
+		expect(await repo.snapshots()).toContain(first);
+		const forgotten = await env.CATALOG.prepare(
+			"SELECT forgotten_at FROM snapshot WHERE source = 'files' AND name = ?1",
+		)
+			.bind(first)
+			.first("forgotten_at");
+		expect(forgotten).toBeNull();
+		expect(
+			await env.CATALOG.prepare("SELECT holder FROM lock WHERE source = 'files'").first(),
+		).toEqual({ holder: "manual" });
 	});
 
 	it("takes over a lock whose run died", async () => {

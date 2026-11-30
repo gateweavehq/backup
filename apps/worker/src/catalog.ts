@@ -43,6 +43,20 @@ export async function takeLock(
 	return result.meta.changes > 0;
 }
 
+/** Pushes the holder's lease forward. False means the run no longer holds the lock. */
+export async function renewLock(
+	db: D1Database,
+	source: string,
+	holder: string,
+	now: number,
+): Promise<boolean> {
+	const result = await db
+		.prepare("UPDATE lock SET until = ?4 WHERE source = ?1 AND holder = ?2 AND until >= ?3")
+		.bind(source, holder, now, now + LEASE_MS)
+		.run();
+	return result.meta.changes > 0;
+}
+
 export async function releaseLock(db: D1Database, source: string, holder: string): Promise<void> {
 	await db.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2").bind(source, holder).run();
 }

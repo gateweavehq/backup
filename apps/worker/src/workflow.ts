@@ -58,6 +58,7 @@ import {
 	recordSnapshot,
 	recordTest,
 	releaseLock,
+	renewLock,
 	type SnapshotRecord,
 	startRun,
 	takeLock,
@@ -280,6 +281,16 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		}
 	}
 
+	/** Runs work only after proving this instance still holds the source's lock. */
+	#underLock<T>(source: string, holder: string, work: () => Promise<T>): () => Promise<T> {
+		return async () => {
+			if (!(await renewLock(this.env.CATALOG, source, holder, Date.now()))) {
+				throw new NonRetryableError(`Lost the lock for ${source}.`);
+			}
+			return work();
+		};
+	}
+
 	async #backUp(
 		instance: string,
 		source: Source,
@@ -302,21 +313,29 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			});
 			const record: BackupRecord =
 				source.kind === "d1"
-					? await step.do(`${name}: back up`, HEAVY, () => this.#snapshot(source))
+					? await step.do(
+							`${name}: back up`,
+							HEAVY,
+							this.#underLock(name, instance, () => this.#snapshot(source)),
+						)
 					: source.kind === "do"
-						? await this.#snapshotObjects(source, step)
+						? await this.#snapshotObjects(source, instance, step)
 						: source.kind === "r2"
-							? await this.#snapshotBucket(source, step)
-							: await this.#snapshotNamespace(source, step, id);
+							? await this.#snapshotBucket(source, instance, step)
+							: await this.#snapshotNamespace(source, instance, step, id);
 			snapshot = record.name;
 			consistencyWarning = record.consistencyWarning;
 			await step.do(`${name}: record`, QUICK, () => recordSnapshot(db, id, record));
 			const made = record.name;
-			const pruned = await step.do(`${name}: prune`, HEAVY, () => this.#prune(source, made));
+			const pruned = await step.do(
+				`${name}: prune`,
+				HEAVY,
+				this.#underLock(name, instance, () => this.#prune(source, made)),
+			);
 			// After the prune and under the lock, so the test also proves the prune left what it needs.
-			const test = await this.#testIfDue(id, name, made, step, force);
+			const test = await this.#testIfDue(id, name, instance, made, step, force);
 			// Still under the lock, so the vault doesn't change while it is copied.
-			const copy = await this.#copyIfSet(id, source, step);
+			const copy = await this.#copyIfSet(id, source, instance, step);
 			await step.do(`${name}: finish`, QUICK, async () => {
 				await finishRun(db, { id, source: name, at: Date.now(), ...pruned });
 				await releaseLock(db, name, instance);
@@ -352,6 +371,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	async #testIfDue(
 		runId: string,
 		name: string,
+		instance: string,
 		snapshot: string,
 		step: WorkflowStep,
 		force: boolean,
@@ -378,11 +398,16 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			result = failed(`The test didn't start: ${describe(error)}`);
 		}
 		try {
-			result ??= await step.do(`${name}: restore test`, HEAVY, async () => {
-				const tester = setting(() => testerFor(this.env, name));
-				return (await tester.restore(name, snapshot)) as RestoreTestResult;
-			});
+			result ??= await step.do(
+				`${name}: restore test`,
+				HEAVY,
+				this.#underLock(name, instance, async () => {
+					const tester = setting(() => testerFor(this.env, name));
+					return (await tester.restore(name, snapshot)) as RestoreTestResult;
+				}),
+			);
 		} catch (error) {
+			if (isLockLost(error)) throw error;
 			result = failed(describe(error));
 		}
 		await step.do(`${name}: test recorded`, QUICK, () => recordTest(db, runId, result, Date.now()));
@@ -397,6 +422,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	async #copyIfSet(
 		runId: string,
 		source: Source,
+		instance: string,
 		step: WorkflowStep,
 	): Promise<CopyResult | undefined> {
 		const name = source.name;
@@ -412,25 +438,34 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		if (set) {
 			try {
 				for (let i = 1; ; i++) {
-					const progress = await step.do(`${name}: copy ${i}`, HEAVY, () =>
-						copying(async () => {
-							const repo = await this.#repository(source);
-							const vault = new R2Store(this.env.VAULT, `${name}/`);
-							return copyNew(repo, vault, this.#copyOf(name));
-						}),
+					const progress = await step.do(
+						`${name}: copy ${i}`,
+						HEAVY,
+						this.#underLock(name, instance, () =>
+							copying(async () => {
+								const repo = await this.#repository(source);
+								const vault = new R2Store(this.env.VAULT, `${name}/`);
+								return copyNew(repo, vault, this.#copyOf(name));
+							}),
+						),
 					);
 					result.objects += progress.copied;
 					result.bytes += progress.bytes;
 					if (progress.done) break;
 					if (progress.copied === 0) throw new Error("A copy step copied nothing.");
 				}
-				result.prune = await step.do(`${name}: copy prune`, HEAVY, () =>
-					copying(() => {
-						const policy = setting(() => parseRetention(this.env.RETENTION));
-						return pruneCopy(this.#copyOf(name), this.env.BACKUP_KEY, policy);
-					}),
+				result.prune = await step.do(
+					`${name}: copy prune`,
+					HEAVY,
+					this.#underLock(name, instance, () =>
+						copying(() => {
+							const policy = setting(() => parseRetention(this.env.RETENTION));
+							return pruneCopy(this.#copyOf(name), this.env.BACKUP_KEY, policy);
+						}),
+					),
 				);
 			} catch (error) {
+				if (isLockLost(error)) throw error;
 				Object.assign(result, { ok: false, error: describe(error) });
 			}
 		}
@@ -451,7 +486,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	 * Backs up an app's Durable Objects: lists them, dumps them some at a time, one step each, then
 	 * commits one snapshot that holds every dump. An object deleted since it was listed is left out.
 	 */
-	async #snapshotObjects(source: ObjectsSource, step: WorkflowStep): Promise<BackupRecord> {
+	async #snapshotObjects(
+		source: ObjectsSource,
+		instance: string,
+		step: WorkflowStep,
+	): Promise<BackupRecord> {
 		const name = source.name;
 		const names = await step.do(`${name}: list`, QUICK, () => listObjects(this.#service(source)));
 		const batches: string[][] = [];
@@ -461,39 +500,49 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const parts: ObjectPart[] = [];
 		for (const [i, batch] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			parts.push(...(await step.do(label, HEAVY, () => this.#dumpObjects(source, batch))));
+			parts.push(
+				...(await step.do(
+					label,
+					HEAVY,
+					this.#underLock(name, instance, () => this.#dumpObjects(source, batch)),
+				)),
+			);
 		}
-		return step.do(`${name}: commit`, QUICK, async (): Promise<BackupRecord> => {
-			const repo = await this.#repository(source);
-			const tables = parts.reduce((sum, part) => sum + part.tables, 0);
-			const rows = parts.reduce((sum, part) => sum + part.rows, 0);
-			const empty = parts.flatMap((part) => part.empty.map((table) => `${part.name}/${table}`));
-			const inconsistent = parts.filter((part) => !part.consistent).map((part) => part.name);
-			const meta = {
-				objects: parts.length,
-				tables,
-				rows,
-				empty,
-				// Objects that kept changing while they were read a page at a time.
-				...(inconsistent.length > 0 ? { inconsistent } : {}),
-			};
-			const entries = parts.map((part) => part.entry);
-			const manifest = await repo.commit({ kind: "do", name }, entries, meta);
-			return {
-				source: name,
-				name: manifest.name,
-				created: manifest.created,
-				tables,
-				rows,
-				objects: parts.length,
-				size: entries.reduce((sum, entry) => sum + entry.size, 0),
-				newBytes: parts.reduce((sum, part) => sum + part.newBytes, 0),
-				empty,
-				...(inconsistent.length > 0 && {
-					consistencyWarning: { kind: "do", affectedObjects: inconsistent.length },
-				}),
-			};
-		});
+		return step.do(
+			`${name}: commit`,
+			QUICK,
+			this.#underLock(name, instance, async (): Promise<BackupRecord> => {
+				const repo = await this.#repository(source);
+				const tables = parts.reduce((sum, part) => sum + part.tables, 0);
+				const rows = parts.reduce((sum, part) => sum + part.rows, 0);
+				const empty = parts.flatMap((part) => part.empty.map((table) => `${part.name}/${table}`));
+				const inconsistent = parts.filter((part) => !part.consistent).map((part) => part.name);
+				const meta = {
+					objects: parts.length,
+					tables,
+					rows,
+					empty,
+					// Objects that kept changing while they were read a page at a time.
+					...(inconsistent.length > 0 ? { inconsistent } : {}),
+				};
+				const entries = parts.map((part) => part.entry);
+				const manifest = await repo.commit({ kind: "do", name }, entries, meta);
+				return {
+					source: name,
+					name: manifest.name,
+					created: manifest.created,
+					tables,
+					rows,
+					objects: parts.length,
+					size: entries.reduce((sum, entry) => sum + entry.size, 0),
+					newBytes: parts.reduce((sum, part) => sum + part.newBytes, 0),
+					empty,
+					...(inconsistent.length > 0 && {
+						consistencyWarning: { kind: "do", affectedObjects: inconsistent.length },
+					}),
+				};
+			}),
+		);
 	}
 
 	/** Dumps some of the app's objects into the repository, each in its own file. */
@@ -534,14 +583,20 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	 * at a time, a step each, then commits one snapshot that holds them all and lists them, with
 	 * their metadata, in bucket.json. An object deleted after it was listed is left out.
 	 */
-	async #snapshotBucket(source: R2Source, step: WorkflowStep): Promise<SnapshotRecord> {
+	async #snapshotBucket(
+		source: R2Source,
+		instance: string,
+		step: WorkflowStep,
+	): Promise<SnapshotRecord> {
 		const name = source.name;
 		const listed: ListedObject[] = [];
 		let from: ListFrom | undefined = {};
 		for (let page = 1; from; page++) {
 			const start: ListFrom = from;
-			const found = await step.do(`${name}: list ${page}`, HEAVY, () =>
-				this.#listBucket(source, start),
+			const found = await step.do(
+				`${name}: list ${page}`,
+				HEAVY,
+				this.#underLock(name, instance, () => this.#listBucket(source, start)),
 			);
 			listed.push(...found.objects);
 			from = found.next;
@@ -563,36 +618,46 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const read: ReadObject[] = [];
 		for (const [i, keys] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			read.push(...(await step.do(label, HEAVY, () => this.#readObjects(source, keys))));
-		}
-		return step.do(`${name}: commit`, HEAVY, async () => {
-			const repo = await this.#repository(source);
-			const kept = listed.flatMap(({ object, entry }) => (entry ? [{ object, entry }] : []));
-			const objects = [...kept, ...read].sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
-			const index = await repo.writeFile(
-				BUCKET_INDEX,
-				writeBucketIndex(objects.map(({ object }) => object)),
+			read.push(
+				...(await step.do(
+					label,
+					HEAVY,
+					this.#underLock(name, instance, () => this.#readObjects(source, keys)),
+				)),
 			);
-			const files = [index.entry, ...objects.map(({ entry }) => entry)];
-			const meta = {
-				objects: objects.length,
-				bytes: objects.reduce((sum, { object }) => sum + object.size, 0),
-				read: read.length,
-				reused: kept.length,
-			};
-			const manifest = await repo.commit({ kind: "r2", name }, files, meta);
-			return {
-				source: name,
-				name: manifest.name,
-				created: manifest.created,
-				tables: 0,
-				rows: 0,
-				objects: objects.length,
-				size: files.reduce((sum, file) => sum + file.size, 0),
-				newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
-				empty: [],
-			};
-		});
+		}
+		return step.do(
+			`${name}: commit`,
+			HEAVY,
+			this.#underLock(name, instance, async () => {
+				const repo = await this.#repository(source);
+				const kept = listed.flatMap(({ object, entry }) => (entry ? [{ object, entry }] : []));
+				const objects = [...kept, ...read].sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
+				const index = await repo.writeFile(
+					BUCKET_INDEX,
+					writeBucketIndex(objects.map(({ object }) => object)),
+				);
+				const files = [index.entry, ...objects.map(({ entry }) => entry)];
+				const meta = {
+					objects: objects.length,
+					bytes: objects.reduce((sum, { object }) => sum + object.size, 0),
+					read: read.length,
+					reused: kept.length,
+				};
+				const manifest = await repo.commit({ kind: "r2", name }, files, meta);
+				return {
+					source: name,
+					name: manifest.name,
+					created: manifest.created,
+					tables: 0,
+					rows: 0,
+					objects: objects.length,
+					size: files.reduce((sum, file) => sum + file.size, 0),
+					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
+					empty: [],
+				};
+			}),
+		);
 	}
 
 	/**
@@ -691,6 +756,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	 */
 	async #snapshotNamespace(
 		source: KvSource,
+		instance: string,
 		step: WorkflowStep,
 		run: string,
 	): Promise<SnapshotRecord> {
@@ -699,8 +765,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const listed: ListedKvKey[] = [];
 		let cursor: string | undefined;
 		for (let page = 1; ; page++) {
-			const found = await kvStep(step, keysForSteps, run, `${name}: list ${page}`, HEAVY, () =>
-				this.#listNamespace(source, cursor),
+			const found = await kvStep(
+				step,
+				keysForSteps,
+				run,
+				`${name}: list ${page}`,
+				HEAVY,
+				this.#underLock(name, instance, () => this.#listNamespace(source, cursor)),
 			);
 			listed.push(...found.keys);
 			if (found.cursor === undefined) break;
@@ -714,35 +785,44 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		for (const [i, keys] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
 			read.push(
-				...(await kvStep(step, keysForSteps, run, label, HEAVY, () =>
-					this.#readKeys(source, keys),
+				...(await kvStep(
+					step,
+					keysForSteps,
+					run,
+					label,
+					HEAVY,
+					this.#underLock(name, instance, () => this.#readKeys(source, keys)),
 				)),
 			);
 		}
-		return step.do(`${name}: commit`, HEAVY, async () => {
-			const repo = await this.#repository(source);
-			const entries = read.sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
-			const keys = entries.map(({ object }) => object);
-			const index = await repo.writeFile(KV_INDEX, writeKvIndex(keys));
-			const files = [index.entry, ...entries.map(({ entry }) => entry)];
-			const meta = {
-				objects: entries.length,
-				bytes: entries.reduce((sum, { object }) => sum + object.size, 0),
-				read: entries.length,
-			};
-			const manifest = await repo.commit({ kind: "kv", name }, files, meta);
-			return {
-				source: name,
-				name: manifest.name,
-				created: manifest.created,
-				tables: 0,
-				rows: 0,
-				objects: entries.length,
-				size: files.reduce((sum, file) => sum + file.size, 0),
-				newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
-				empty: [],
-			};
-		});
+		return step.do(
+			`${name}: commit`,
+			HEAVY,
+			this.#underLock(name, instance, async () => {
+				const repo = await this.#repository(source);
+				const entries = read.sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
+				const keys = entries.map(({ object }) => object);
+				const index = await repo.writeFile(KV_INDEX, writeKvIndex(keys));
+				const files = [index.entry, ...entries.map(({ entry }) => entry)];
+				const meta = {
+					objects: entries.length,
+					bytes: entries.reduce((sum, { object }) => sum + object.size, 0),
+					read: entries.length,
+				};
+				const manifest = await repo.commit({ kind: "kv", name }, files, meta);
+				return {
+					source: name,
+					name: manifest.name,
+					created: manifest.created,
+					tables: 0,
+					rows: 0,
+					objects: entries.length,
+					size: files.reduce((sum, file) => sum + file.size, 0),
+					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
+					empty: [],
+				};
+			}),
+		);
 	}
 
 	/** Lists one page of the namespace, answering where the next page starts. */
@@ -938,6 +1018,11 @@ function setting<T>(read: () => T): T {
 	} catch (error) {
 		throw new NonRetryableError(error instanceof Error ? error.message : String(error));
 	}
+}
+
+/** Lock loss fails the source itself rather than being mistaken for a bad snapshot or copy. */
+function isLockLost(error: unknown): boolean {
+	return describe(error).startsWith("Lost the lock");
 }
 
 /**

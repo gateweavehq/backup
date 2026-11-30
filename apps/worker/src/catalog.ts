@@ -7,7 +7,7 @@ import type { Alert } from "./alerts";
 import type { CopyResult } from "./copy";
 import type { RestoreTestResult } from "./restore-test";
 
-/** Long enough for any run; a run that died holding the lock frees it when this runs out. */
+/** Long enough for any step; a run that dies frees its lock after its last renewal runs out. */
 export const LEASE_MS = 12 * 60 * 60 * 1000;
 
 const ERROR_LENGTH = 1000;
@@ -39,6 +39,20 @@ export async function takeLock(
 			WHERE lock.holder = excluded.holder OR lock.until < ?4`,
 		)
 		.bind(source, holder, now + LEASE_MS, now)
+		.run();
+	return result.meta.changes > 0;
+}
+
+/** Pushes the holder's lease forward. False means the run no longer holds the lock. */
+export async function renewLock(
+	db: D1Database,
+	source: string,
+	holder: string,
+	now: number,
+): Promise<boolean> {
+	const result = await db
+		.prepare("UPDATE lock SET until = ?4 WHERE source = ?1 AND holder = ?2 AND until >= ?3")
+		.bind(source, holder, now, now + LEASE_MS)
 		.run();
 	return result.meta.changes > 0;
 }

@@ -114,13 +114,16 @@ is at this section's end.
   ([deploy.md](deploy.md)). It describes the bucket and never replaces it.
 - **A lock per source.** Pruning deletes the chunks no manifest names, so it must never meet a run
   that has found a chunk stored and not yet written its manifest. A run takes the source's lock
-  before its first write and gives it back after its last; one that dies frees it after 12 hours.
+  before its first write and gives it back after its last; one that dies frees it 12 hours after
+  its last renewal.
   A run that finds the lock held fails that source at once, saying another run is backing it up,
   writes nothing and leaves the lock with its holder; its other sources go on, and the run ends
-  as failed and alerts. The lock is all that keeps runs apart. The Workflow had a limit of one
-  instance at a time as well, from 2026-11-14 to 2026-11-18: scheduled instances never counted
-  towards it, and under it every run started by hand stayed queued for good while nothing else
-  ran, so it went.
+  as failed and alerts. A run renews the lease at the start of every step that reads, writes or deletes repository or
+  vault data, including before pruning and copying. If its lease has already expired or another run
+  holds the lock, the source fails instead of writing or pruning. The lock is all that keeps runs apart. The Workflow
+  had a limit of one instance at a time as well, from 2026-11-14 to 2026-11-18: scheduled instances
+  never counted towards it, and under it every run started by hand stayed queued for good while
+  nothing else ran, so it went.
 - **Retention:** the newest snapshot, then 7 daily, 4 weekly and 12 monthly by default. Pruning
   forgets manifests first, then deletes the chunks nothing points to. The snapshot a run just made
   always stays.

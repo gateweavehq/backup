@@ -53,6 +53,7 @@ import {
 	R2Store,
 } from "../src/bindings";
 import {
+	finishRun,
 	LEASE_MS,
 	recordAlert,
 	releaseLock,
@@ -504,6 +505,77 @@ describe("a backup run", () => {
 		).toEqual(expect.any(Number));
 		expect(await runs()).toContainEqual(
 			expect.objectContaining({ id: "retry-two/app", status: "ok", forgotten: 1 }),
+		);
+	});
+
+	it("does not replay a finished prune over a newer snapshot", async () => {
+		const db = env.CATALOG;
+		const now = Date.now();
+		await db.batch([
+			db
+				.prepare(
+					"INSERT INTO run (id, instance, source, started_at, status) VALUES ('old/app', 'old', 'app', ?1, 'running')",
+				)
+				.bind(now),
+			db
+				.prepare("INSERT INTO lock (source, holder, until) VALUES ('app', 'old', ?1)")
+				.bind(now + LEASE_MS),
+			db
+				.prepare(
+					`INSERT INTO snapshot (source, name, created_at, table_count, row_count, size, empty)
+				VALUES ('app', 'first', ?1, 1, 1, 1, '[]')`,
+				)
+				.bind(now),
+		]);
+		const finish = {
+			id: "old/app",
+			source: "app",
+			at: now + 1000,
+			remaining: [] as string[],
+			heldSnapshots: 0,
+			deleted: 2,
+			held: 0,
+		};
+		await finishRun(db, finish, "old");
+		const completed = await db
+			.prepare(
+				"SELECT status, finished_at, forgotten, deleted_chunks FROM run WHERE id = 'old/app'",
+			)
+			.first<{ status: string; finished_at: number; forgotten: number; deleted_chunks: number }>();
+		expect(completed).toEqual({
+			status: "ok",
+			finished_at: finish.at,
+			forgotten: 1,
+			deleted_chunks: 2,
+		});
+
+		await db.batch([
+			db
+				.prepare("INSERT INTO lock (source, holder, until) VALUES ('app', 'new', ?1)")
+				.bind(now + LEASE_MS),
+			db
+				.prepare(
+					`INSERT INTO snapshot (source, name, created_at, table_count, row_count, size, empty)
+				VALUES ('app', 'newer', ?1, 1, 1, 1, '[]')`,
+				)
+				.bind(now + 500),
+		]);
+		await finishRun(db, { ...finish, at: finish.at + 1000 }, "old");
+
+		expect(
+			await db
+				.prepare(
+					"SELECT status, finished_at, forgotten, deleted_chunks FROM run WHERE id = 'old/app'",
+				)
+				.first(),
+		).toEqual(completed);
+		expect(
+			await db
+				.prepare("SELECT forgotten_at FROM snapshot WHERE source = 'app' AND name = 'newer'")
+				.first("forgotten_at"),
+		).toBeNull();
+		expect(await db.prepare("SELECT holder FROM lock WHERE source = 'app'").first("holder")).toBe(
+			"new",
 		);
 	});
 

@@ -134,21 +134,44 @@ export async function finishRun(
 		.all<{ name: string }>();
 	const remaining = new Set(run.remaining);
 	const forgotten = open.results.map(({ name }) => name).filter((name) => !remaining.has(name));
+	// The step may be replayed after this batch commits but before the Workflow records it. Every
+	// write carries the same guard: the run is still pending, and this holder's lease is current.
+	// A replay after completion, or after another run took the source, therefore changes nothing.
+	const current = `EXISTS (
+		SELECT 1 FROM run, lock
+		WHERE run.id = ?4 AND run.status = 'running'
+			AND lock.source = ?5 AND lock.holder = ?6 AND lock.until >= ?7
+	)`;
 	await db.batch([
 		...forgotten.map((name) =>
 			db
 				.prepare(
-					"UPDATE snapshot SET forgotten_at = ?3 WHERE source = ?1 AND name = ?2 AND forgotten_at IS NULL",
+					`UPDATE snapshot SET forgotten_at = ?3
+					WHERE source = ?1 AND name = ?2 AND forgotten_at IS NULL AND ${current}`,
 				)
-				.bind(run.source, name, run.at),
+				.bind(run.source, name, run.at, run.id, run.source, lockHolder, run.at),
 		),
 		db
 			.prepare(
 				`UPDATE run SET status = 'ok', finished_at = ?2, forgotten = ?3, held_snapshots = ?4,
-				deleted_chunks = ?5, held_chunks = ?6 WHERE id = ?1`,
+				deleted_chunks = ?5, held_chunks = ?6
+				WHERE id = ?1 AND status = 'running' AND EXISTS (
+					SELECT 1 FROM lock WHERE source = ?7 AND holder = ?8 AND until >= ?2
+				)`,
 			)
-			.bind(run.id, run.at, forgotten.length, run.heldSnapshots, run.deleted, run.held),
-		db.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2").bind(run.source, lockHolder),
+			.bind(
+				run.id,
+				run.at,
+				forgotten.length,
+				run.heldSnapshots,
+				run.deleted,
+				run.held,
+				run.source,
+				lockHolder,
+			),
+		db
+			.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2 AND until >= ?3")
+			.bind(run.source, lockHolder, run.at),
 	]);
 }
 

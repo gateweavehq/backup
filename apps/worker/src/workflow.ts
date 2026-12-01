@@ -338,7 +338,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			// Still under the lock, so the vault doesn't change while it is copied.
 			const copy = await this.#copyIfSet(id, source, instance, step);
 			await step.do(`${name}: finish`, QUICK, async () => {
-				await finishRun(db, { id, source: name, at: Date.now(), ...pruned }, instance);
+				const finished = await finishRun(
+					db,
+					{ id, source: name, at: Date.now(), ...pruned },
+					instance,
+				);
+				if (finished === "lost") throw new NonRetryableError(`Lost the lock for ${name}.`);
 			});
 			const result: SourceResult = { source: name, status: "ok", snapshot };
 			if (consistencyWarning) result.consistencyWarning = consistencyWarning;

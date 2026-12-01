@@ -560,7 +560,9 @@ describe("a backup run", () => {
 				)
 				.bind(now + 500),
 		]);
-		await finishRun(db, { ...finish, at: finish.at + 1000 }, "old");
+		await expect(finishRun(db, { ...finish, at: finish.at + 1000 }, "old")).resolves.toBe(
+			"completed",
+		);
 
 		expect(
 			await db
@@ -577,6 +579,47 @@ describe("a backup run", () => {
 		expect(await db.prepare("SELECT holder FROM lock WHERE source = 'app'").first("holder")).toBe(
 			"new",
 		);
+	});
+
+	it("reports a pending finish whose lease is lost", async () => {
+		const db = env.CATALOG;
+		const now = Date.now();
+		await db.batch([
+			db
+				.prepare(
+					"INSERT INTO run (id, instance, source, started_at, status) VALUES ('lost/app', 'lost', 'app', ?1, 'running')",
+				)
+				.bind(now),
+			db.prepare("INSERT INTO lock (source, holder, until) VALUES ('app', 'lost', 1)"),
+			db
+				.prepare(
+					`INSERT INTO snapshot (source, name, created_at, table_count, row_count, size, empty)
+				VALUES ('app', 'stays-live', ?1, 1, 1, 1, '[]')`,
+				)
+				.bind(now),
+		]);
+		const outcome = await finishRun(
+			db,
+			{
+				id: "lost/app",
+				source: "app",
+				at: now + 1000,
+				remaining: [],
+				heldSnapshots: 0,
+				deleted: 0,
+				held: 0,
+			},
+			"lost",
+		);
+		expect(outcome).toBe("lost");
+		expect(await db.prepare("SELECT status FROM run WHERE id = 'lost/app'").first("status")).toBe(
+			"running",
+		);
+		expect(
+			await db
+				.prepare("SELECT forgotten_at FROM snapshot WHERE source = 'app' AND name = 'stays-live'")
+				.first("forgotten_at"),
+		).toBeNull();
 	});
 
 	it("backs up every source when none are named, and fails at the end if one did", async () => {

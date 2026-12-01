@@ -125,7 +125,7 @@ export async function finishRun(
 		held: number;
 	},
 	lockHolder: string,
-): Promise<void> {
+): Promise<"finished" | "completed" | "lost"> {
 	// A retried prune may have forgotten a manifest before it failed. Reconcile from what the vault
 	// still holds rather than trusting the attempt's list, which the retry can no longer reconstruct.
 	const open = await db
@@ -142,7 +142,7 @@ export async function finishRun(
 		WHERE run.id = ?4 AND run.status = 'running'
 			AND lock.source = ?5 AND lock.holder = ?6 AND lock.until >= ?7
 	)`;
-	await db.batch([
+	const written = await db.batch([
 		...forgotten.map((name) =>
 			db
 				.prepare(
@@ -173,6 +173,15 @@ export async function finishRun(
 			.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2 AND until >= ?3")
 			.bind(run.source, lockHolder, run.at),
 	]);
+	const finished = written[forgotten.length]?.meta.changes === 1;
+	if (finished) return "finished";
+	const state = await db
+		.prepare("SELECT status FROM run WHERE id = ?1")
+		.bind(run.id)
+		.first("status");
+	// A replay of a finish whose first attempt committed is done. One whose run is still pending
+	// could not finish: its lease expired or another holder took it.
+	return state === "running" ? "lost" : "completed";
 }
 
 export async function failRun(

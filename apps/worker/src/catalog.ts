@@ -118,27 +118,70 @@ export async function finishRun(
 		id: string;
 		source: string;
 		at: number;
-		forgotten: string[];
+		/** Snapshot names the vault still holds after the prune. */
+		remaining: string[];
 		heldSnapshots: number;
 		deleted: number;
 		held: number;
 	},
-): Promise<void> {
-	await db.batch([
-		...run.forgotten.map((name) =>
+	lockHolder: string,
+): Promise<"finished" | "completed" | "lost"> {
+	// A retried prune may have forgotten a manifest before it failed. Reconcile from what the vault
+	// still holds rather than trusting the attempt's list, which the retry can no longer reconstruct.
+	const open = await db
+		.prepare("SELECT name FROM snapshot WHERE source = ?1 AND forgotten_at IS NULL")
+		.bind(run.source)
+		.all<{ name: string }>();
+	const remaining = new Set(run.remaining);
+	const forgotten = open.results.map(({ name }) => name).filter((name) => !remaining.has(name));
+	// The step may be replayed after this batch commits but before the Workflow records it. Every
+	// write carries the same guard: the run is still pending, and this holder's lease is current.
+	// A replay after completion, or after another run took the source, therefore changes nothing.
+	const current = `EXISTS (
+		SELECT 1 FROM run, lock
+		WHERE run.id = ?4 AND run.status = 'running'
+			AND lock.source = ?5 AND lock.holder = ?6 AND lock.until >= ?7
+	)`;
+	const written = await db.batch([
+		...forgotten.map((name) =>
 			db
 				.prepare(
-					"UPDATE snapshot SET forgotten_at = ?3 WHERE source = ?1 AND name = ?2 AND forgotten_at IS NULL",
+					`UPDATE snapshot SET forgotten_at = ?3
+					WHERE source = ?1 AND name = ?2 AND forgotten_at IS NULL AND ${current}`,
 				)
-				.bind(run.source, name, run.at),
+				.bind(run.source, name, run.at, run.id, run.source, lockHolder, run.at),
 		),
 		db
 			.prepare(
 				`UPDATE run SET status = 'ok', finished_at = ?2, forgotten = ?3, held_snapshots = ?4,
-				deleted_chunks = ?5, held_chunks = ?6 WHERE id = ?1`,
+				deleted_chunks = ?5, held_chunks = ?6
+				WHERE id = ?1 AND status = 'running' AND EXISTS (
+					SELECT 1 FROM lock WHERE source = ?7 AND holder = ?8 AND until >= ?2
+				)`,
 			)
-			.bind(run.id, run.at, run.forgotten.length, run.heldSnapshots, run.deleted, run.held),
+			.bind(
+				run.id,
+				run.at,
+				forgotten.length,
+				run.heldSnapshots,
+				run.deleted,
+				run.held,
+				run.source,
+				lockHolder,
+			),
+		db
+			.prepare("DELETE FROM lock WHERE source = ?1 AND holder = ?2 AND until >= ?3")
+			.bind(run.source, lockHolder, run.at),
 	]);
+	const finished = written[forgotten.length]?.meta.changes === 1;
+	if (finished) return "finished";
+	const state = await db
+		.prepare("SELECT status FROM run WHERE id = ?1")
+		.bind(run.id)
+		.first("status");
+	// A replay of a finish whose first attempt committed is done. One whose run is still pending
+	// could not finish: its lease expired or another holder took it.
+	return state === "running" ? "lost" : "completed";
 }
 
 export async function failRun(

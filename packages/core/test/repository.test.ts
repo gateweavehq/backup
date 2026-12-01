@@ -3,7 +3,7 @@ import { concat, fromHex, fromUtf8, Sha256, sha256Hex, utf8 } from "../src/bytes
 import type { ChunkerParams } from "../src/cdc";
 import { generateMasterKey } from "../src/keys";
 import { Repository, RepositoryError, snapshotName } from "../src/repository";
-import { MemoryStore } from "../src/store";
+import { MemoryStore, ObjectHeldError } from "../src/store";
 
 const chunker: ChunkerParams = { min: 1024, avg: 4096, max: 16384 };
 const EDIT_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -320,7 +320,7 @@ describe("pruning", () => {
 
 		// A locked bucket refuses deletes inside its retention period.
 		store.delete = async () => {
-			throw new Error("This object is locked.");
+			throw new ObjectHeldError("This object is locked.");
 		};
 		const held = await repo.prune();
 		expect(held).toEqual({
@@ -330,6 +330,21 @@ describe("pruning", () => {
 			held: entry.chunks.length,
 		});
 		expect(store.objects.has("data/notes.txt")).toBe(true);
+	});
+
+	it("throws a delete failure that a lock did not refuse", async () => {
+		const { store, repo } = await fresh();
+		const { entry } = await repo.writeFile("database.jsonl", text(20_000));
+		const manifest = await repo.commit({ kind: "d1", name: "db" }, [entry]);
+		await repo.forget(manifest.name);
+
+		store.delete = async () => {
+			throw new Error("R2 is unavailable.");
+		};
+		await expect(repo.prune()).rejects.toThrow("R2 is unavailable.");
+		for (const id of entry.chunks) {
+			expect(store.objects.has(`data/${id.slice(0, 2)}/${id}`)).toBe(true);
+		}
 	});
 
 	it("only forgets what is named as a snapshot", async () => {

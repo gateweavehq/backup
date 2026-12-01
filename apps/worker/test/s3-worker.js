@@ -8,6 +8,7 @@
 
 const objects = new Map();
 const locked = new Set();
+const refused = new Set();
 let failing = 0;
 let puts = 0;
 
@@ -34,11 +35,15 @@ export default {
 			case "/__reset":
 				objects.clear();
 				locked.clear();
+				refused.clear();
 				failing = 0;
 				puts = 0;
 				return new Response("ok");
 			case "/__lock":
 				for (const key of await request.json()) locked.add(key);
+				return new Response("ok");
+			case "/__refuse":
+				for (const key of await request.json()) refused.add(key);
 				return new Response("ok");
 			case "/__fail":
 				failing = Number(await request.text());
@@ -88,7 +93,8 @@ export default {
 				return new Response(request.method === "HEAD" ? null : body);
 			}
 			case "DELETE":
-				if (locked.has(key)) return xml(403, "AccessDenied");
+				if (locked.has(key)) return xml(409, "ObjectLockedByBucketPolicy");
+				if (refused.has(key)) return xml(403, "AccessDenied");
 				objects.delete(key);
 				return new Response(null, { status: 204 });
 		}

@@ -17,6 +17,7 @@ import {
 	KV_INDEX,
 	type KvEntry,
 	kvFile,
+	ObjectHeldError,
 	type ObjectStore,
 	objectFile,
 	parseMasterKey,
@@ -337,8 +338,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			// Still under the lock, so the vault doesn't change while it is copied.
 			const copy = await this.#copyIfSet(id, source, instance, step);
 			await step.do(`${name}: finish`, QUICK, async () => {
-				await finishRun(db, { id, source: name, at: Date.now(), ...pruned });
-				await releaseLock(db, name, instance);
+				const finished = await finishRun(
+					db,
+					{ id, source: name, at: Date.now(), ...pruned },
+					instance,
+				);
+				if (finished === "lost") throw new NonRetryableError(`Lost the lock for ${name}.`);
 			});
 			const result: SourceResult = { source: name, status: "ok", snapshot };
 			if (consistencyWarning) result.consistencyWarning = consistencyWarning;
@@ -935,19 +940,18 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const policy = setting(() => parseRetention(this.env.RETENTION));
 		const repo = await this.#repository(source);
 		const forget = retain(await repo.snapshots(), policy).forget.filter((name) => name !== made);
-		const forgotten: string[] = [];
 		let heldSnapshots = 0;
 		for (const name of forget) {
 			// A locked bucket keeps a manifest until its retention period ends; the next run tries again.
 			try {
 				await repo.forget(name);
-				forgotten.push(name);
-			} catch {
+			} catch (error) {
+				if (!(error instanceof ObjectHeldError)) throw error;
 				heldSnapshots++;
 			}
 		}
 		const { deleted, held } = await repo.prune();
-		return { forgotten, heldSnapshots, deleted, held };
+		return { remaining: await repo.snapshots(), heldSnapshots, deleted, held };
 	}
 
 	/** The source's repository, made on its first run. A wrong key fails at once. */

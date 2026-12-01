@@ -11,6 +11,11 @@ export interface ObjectStore {
 	delete(key: string): Promise<void>;
 }
 
+/** Deleting this object is refused because a store lock or retention rule still keeps it. */
+export class ObjectHeldError extends Error {
+	override name = "ObjectHeldError";
+}
+
 /** An object store in memory, for tests and for checking a restore before it is written. */
 export class MemoryStore implements ObjectStore {
 	readonly objects = new Map<string, Uint8Array<ArrayBuffer>>();

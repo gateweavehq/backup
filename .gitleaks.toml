@@ -11,8 +11,7 @@ useDefault = true
 
 # Allow list: keep it short, one rule and one path per entry, with the reason written down.
 # Each entry uses condition = "AND": the path and the exact synthetic finding must both match.
-# Env files that are tracked on purpose (for example apps/web/.env.staging or .env.demo in
-# gateweave-track) are NOT allowed here: a finding in them must fail the scan.
+# Tracked environment files are NOT allowed here: a finding in them must fail the scan.
 
 [[allowlists]]
 description = "media-put test: a synthetic filename under a temporary directory, not a credential"

@@ -1,0 +1,422 @@
+# The one secret-scanner config for gitleaks, shared by every Gateweave repository.
+# gateweave-track keeps a copy with the same bytes: change it here first, then copy it, so that
+# `sha256sum` prints the same value in both. Pinned gitleaks version and checksum: see
+# .github/workflows/secret-scan.yml.
+
+title = "Gateweave secret scan"
+
+[extend]
+# All of gitleaks' built-in rules stay on.
+useDefault = true
+
+# Allow list: keep it short, one rule and one path per entry, with the reason written down.
+# Each entry uses condition = "AND": the path and the exact synthetic finding must both match.
+# Tracked environment files are NOT allowed here: a finding in them must fail the scan.
+
+[[allowlists]]
+description = "media-put test: a synthetic filename under a temporary directory, not a credential"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^scripts/media-put/media-put\.test\.mjs$''']
+regexTarget = "secret"
+regexes = ['''^missing\-ssn\-123\-45\-6789\.png$''']
+
+[[allowlists]]
+description = "track unit test: a UUID used as a run key, not a credential"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/web/src/lib/runs\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^aed420a5\-84d8\-4328\-90bd\-aee5d899aef7$''']
+
+[[allowlists]]
+description = "growth fixture check (history only): a made-up record key, no provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^fixtures/staging-release-receiver/check\.mjs$''']
+regexTarget = "secret"
+regexes = ['''^3kqabcdefghij$''', '''^3kqabcdefghik$''']
+
+[[allowlists]]
+description = "track unit test: the public RFC 8291 web-push example, not a credential"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/web/src/server/push/webpush\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^BTBZMqHH6r4Tts7J_aSIgg$''']
+
+[[allowlists]]
+description = "track unit test: a made-up intake-address key in a stand-in gateway"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/web/src/server/intake-email\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^abcdefgh234567qrstuvwxyz23$''']
+
+[[allowlists]]
+description = "track unit test: a short made-up intake-address key, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^apps/web/src/lib/intake-email\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^abcdefgh234567qr$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/runtime/test/wrangler\-files\.jsonc$'''
+regexTarget = "secret"
+regexes = ['''^dGVzdC1vbmx5LXNlY3JldHMta2V5LXRlc3Qtb25seS0=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/runtime/test/changes\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^abcdef123456$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/environment\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^dGVzdC1vbmx5LXNlY3JldHMta2V5LXRlc3Qtb25seS0=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/providers\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^d1\.gQSsmQ4\-nEJjogZX\.HB\-fS4eGqlqBafJZSeEZM0DbMTOj1XGgy_IF5fE2ETLiZMSjGSJkgl8uCP9HhJuann7jaOD9VkDE$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["curl-auth-user"]
+paths = '''^apps/web/src/lib/tool\-calls\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^alice:hunter2$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/web/src/lib/tool\-calls\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^ghp_abcdefghij1234$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = '''^apps/web/src/lib/tool\-calls\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^sk\-live\-0123456789$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = '''^apps/web/src/components/chat/trigger\-card\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^abcdefghij$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/providers\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^q0V7mJr4yXc1L9uT2bWnEoZ5aGd8sKfH3iPqRt6vUwY=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/providers\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^9f2c4e7a1b8d0563f4a9c2e1d7b8a0356c9e4f1a2b7d8c0e5f3a6b9d1c4e7f20$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/adapters/test/mcp\-connection\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^acme\-live\-key\-123$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["gitlab-pat"]
+paths = '''^packages/registry/test/gitlab\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^glpat\-abcdefghijklmnop1234$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/wrangler\.jsonc$'''
+regexTarget = "secret"
+regexes = ['''^dGVzdC1vbmx5LXNlY3JldHMta2V5LXRlc3Qtb25seS0=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/runtime/test/wrangler\.jsonc$'''
+regexTarget = "secret"
+regexes = ['''^dGVzdC1vbmx5LXNlY3JldHMta2V5LXRlc3Qtb25seS0=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/model/test/triggers\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^whsec_YSBzZW5kZXIncyBzZWNyZXQsIDMyIGJ5dGVzIGxvbmc=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/web/test/environment\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^hunter2\-correct\-horse\-battery$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/environment\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^hunter2\-correct\-horse\-battery$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/adapters/test/claude\-code\-plugin\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^ghp_argSecret123$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/providers\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^dGVzdC1vbmx5LXNlY3JldHMta2V5LXRlc3Qtb25seS0=$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/adapters/test/claude\-code\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^ghp_argSecret123$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/adapters/test/claude\-code\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^ghp_envSecret456$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/adapters/test/codex\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^ctx7sk\-tomlSecret$''']
+
+[[allowlists]]
+description = "id unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/web/test/two\-factor\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''']
+
+[[allowlists]]
+description = "mail unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/mail/test/webhooks\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''']
+
+[[allowlists]]
+description = "mail unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["jwt"]
+paths = '''^apps/web/test/mailbox\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJvd25lciJ9\.c2lnbmF0dXJl$''']
+
+[[allowlists]]
+description = "mail unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/web/src/server/providers/svix\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^whsec_plJ3nmyCDGBKInavdOK15jsl$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/sandbox\-serve\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^9f3c1b7ad25e46808fb1c7d3e5a2940b6d18c3f7a5e2b9046c1d8f3a7e5b2c90$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/config\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/merge\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^9f3c1b7ad25e46808fb1c7d3e5a2940b6d18c3f7a5e2b9046c1d8f3a7e5b2c90$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/gateway\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^9f3c1b7ad25e46808fb1c7d3e5a2940b6d18c3f7a5e2b9046c1d8f3a7e5b2c90$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/reader\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^sk\-approve\-abcd1234$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/sprite\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/serve\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^9f3c1b7ad25e46808fb1c7d3e5a2940b6d18c3f7a5e2b9046c1d8f3a7e5b2c90$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/workspace\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/coder\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^Q7Zk9Xw2Lp4Rt8Vb$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/runner\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6$''']
+
+[[allowlists]]
+description = "night-shift unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^test/runner\.test\.js$'''
+regexTarget = "secret"
+regexes = ['''^Q7Zk9Xw2Lp4Rt8Vb$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/core/test/cdc\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/core/test/repository\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/worker/test/backup\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^whsec_Z2F0ZXdlYXZlIGJhY2t1cCBhbGVydCB0ZXN0cyAwMSE=$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^apps/worker/vitest\.config\.ts$'''
+regexTarget = "secret"
+regexes = ['''^Z2F0ZXdlYXZlLWJhY2t1cCB3b3JrZXIgdGVzdHMgMDE$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/core/test/fixture\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^Z2F0ZXdlYXZlLWJhY2t1cCB0ZXN0IGZpeHR1cmUgMSE$''']
+
+[[allowlists]]
+description = "backup unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/cli/test/cli\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^Z2F0ZXdlYXZlLWJhY2t1cCB0ZXN0IGZpeHR1cmUgMSE$''']
+
+[[allowlists]]
+description = "agents unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = '''^packages/registry/test/gitlab\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^glpat\-abcdefghijklmnop1234$''']
+
+[[allowlists]]
+description = "growth unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["stripe-access-token"]
+paths = '''^test/gtm\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^sk_live_abcdefghijk$''']

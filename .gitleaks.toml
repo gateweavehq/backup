@@ -413,3 +413,11 @@ targetRules = ["generic-api-key"]
 paths = '''^packages/registry/test/gitlab\.test\.ts$'''
 regexTarget = "secret"
 regexes = ['''^glpat\-abcdefghijklmnop1234$''']
+
+[[allowlists]]
+description = "growth unit test fixture: a credential-shaped test stand-in, not a provider value"
+condition = "AND"
+targetRules = ["stripe-access-token"]
+paths = '''^test/gtm\.test\.ts$'''
+regexTarget = "secret"
+regexes = ['''^sk_live_abcdefghijk$''']

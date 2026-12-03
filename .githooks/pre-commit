@@ -1,0 +1,12 @@
+#!/bin/sh
+# Pre-commit hook: scan the staged changes with gitleaks. Installed by `pnpm install`
+# (the prepare step runs scripts/secret-scan/install-hook.mjs). Without gitleaks on PATH it says
+# how to install it and lets the commit through; the Secret scan job in CI still checks the push.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not on PATH, so the staged changes were NOT scanned." >&2
+  echo "  Install gitleaks 8.30.1 or newer (winget install Gitleaks.Gitleaks, brew install gitleaks," >&2
+  echo "  or the release page: https://github.com/gitleaks/gitleaks/releases), then commit again." >&2
+  exit 0
+fi
+root="$(git rev-parse --show-toplevel)" || exit 1
+exec gitleaks git --staged --redact --no-banner --verbose --config "$root/.gitleaks.toml"

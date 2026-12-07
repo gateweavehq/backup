@@ -15,3 +15,7 @@ catalog:
 allowBuilds:
   esbuild: true
   workerd: true
+
+# Keep the affected range of this transitive dependency on its patched version.
+overrides:
+  ws@>=8.0.0 <8.23.0: 8.23.0 # GHSA-37g9-w4hg-h9qr

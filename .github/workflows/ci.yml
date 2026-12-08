@@ -23,6 +23,12 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Audit output is not made green by suppression flags: critical findings always fail,
+      # and each accepted high finding must match the exact advisory id and dependency paths in
+      # scripts/dependency-audit-policy.json. A fixed finding therefore fails until its stale
+      # acceptance is deleted, while any new high path fails as unreviewed exposure.
+      - name: Audit dependency policy
+        run: pnpm run audit:dependencies
       - name: Lint and format
         run: pnpm check
       - name: Typecheck

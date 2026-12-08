@@ -10,12 +10,13 @@
 	"scripts": {
 		"prepare": "node scripts/secret-scan/install-hook.mjs",
 		"typecheck": "pnpm -r typecheck",
-		"test": "pnpm -r test",
+		"test": "pnpm -r test && node --test scripts/check-dependency-audit.test.mjs",
 		"check": "biome check",
 		"format": "biome check --write",
 		"verify": "pnpm check && pnpm typecheck && pnpm test",
 		"keygen": "node scripts/keygen.mjs",
-		"build": "pnpm -r build"
+		"build": "pnpm -r build",
+		"audit:dependencies": "node scripts/check-dependency-audit.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",

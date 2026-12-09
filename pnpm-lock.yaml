@@ -183,6 +183,9 @@ catalogs:
       specifier: 4.171.0
       version: 4.171.0
 
+overrides:
+  ws@>=8.0.0 <8.23.0: 8.23.0
+
 importers:
 
   .:

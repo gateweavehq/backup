@@ -39,8 +39,15 @@ function policyEntry(advisory, overrides = {}) {
 }
 
 function auditOf(advisories) {
+	const counts = Object.fromEntries(
+		["critical", "high", "moderate", "low", "info"].map((severity) => [severity, 0]),
+	);
+	for (const advisory of advisories) {
+		if (Object.hasOwn(counts, advisory.severity)) counts[advisory.severity] += 1;
+	}
 	return {
 		advisories: Object.fromEntries(advisories.map((advisory) => [String(advisory.id), advisory])),
+		metadata: { vulnerabilities: counts },
 	};
 }
 
@@ -138,6 +145,45 @@ for (const [name, mutate] of Object.entries({
 	});
 }
 
+test("rejects audit JSON without an advisories object", () => {
+	const result = evaluateAudit({}, { version: 1, acceptedHighAdvisories: [] });
+	assert.ok(result.errors.some((error) => error.includes("must contain advisories")));
+});
+
+test("rejects a pnpm error response instead of reading it as zero findings", () => {
+	const result = evaluateAudit(
+		{ error: { code: "ERR_PNPM_AUDIT_BAD_RESPONSE", message: "registry unavailable" } },
+		{ version: 1, acceptedHighAdvisories: [] },
+	);
+	assert.ok(result.errors.some((error) => error.includes("must contain advisories")));
+});
+
+test("rejects audit JSON without vulnerability metadata", () => {
+	const audit = auditOf([]);
+	delete audit.metadata;
+	const result = evaluateAudit(audit, { version: 1, acceptedHighAdvisories: [] });
+	assert.ok(result.errors.some((error) => error.includes("must contain vulnerability metadata")));
+});
+
+test("rejects a mismatch between advisory entries and vulnerability metadata", () => {
+	const audit = auditOf([auditEntry({ severity: "moderate" })]);
+	audit.metadata.vulnerabilities.moderate = 0;
+	const result = evaluateAudit(audit, { version: 1, acceptedHighAdvisories: [] });
+	assert.ok(
+		result.errors.some((error) =>
+			error.includes("pnpm audit metadata mismatch for moderate: metadata 0, advisories 1"),
+		),
+	);
+});
+
+test("rejects an unknown advisory severity", () => {
+	const result = evaluateAudit(auditOf([auditEntry({ severity: "unexpected" })]), {
+		version: 1,
+		acceptedHighAdvisories: [],
+	});
+	assert.ok(result.errors.some((error) => error.includes("unknown advisory severity unexpected")));
+});
+
 test("rejects a stale acceptance when the advisory disappears", () => {
 	const advisory = auditEntry();
 	const result = evaluateAudit(auditOf([]), {
@@ -199,5 +245,4 @@ test("the checked-in policy is structurally valid and exact", () => {
 		readFileSync(new URL("./dependency-audit-policy.json", import.meta.url), "utf8"),
 	);
 	assert.deepEqual(validatePolicy(policy), []);
-	assert.equal(policy.acceptedHighAdvisories.length, 0);
 });

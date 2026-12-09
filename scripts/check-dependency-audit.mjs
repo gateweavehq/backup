@@ -99,12 +99,30 @@ function shapeSummary(shape) {
 
 export function evaluateAudit(audit, policy) {
 	const errors = validatePolicy(policy);
+	if (!audit?.advisories || typeof audit.advisories !== "object" || Array.isArray(audit.advisories))
+		errors.push("pnpm audit report must contain advisories");
 	const advisories = Object.values(audit?.advisories ?? {}).filter(
 		(advisory) => advisory && typeof advisory === "object",
 	);
 	const counts = Object.fromEntries(severityOrder.map((severity) => [severity, 0]));
 	for (const advisory of advisories) {
-		if (Object.hasOwn(counts, advisory.severity)) counts[advisory.severity] += 1;
+		if (Object.hasOwn(counts, advisory.severity)) {
+			counts[advisory.severity] += 1;
+		} else {
+			errors.push(`unknown advisory severity ${advisory.severity}: ${advisoryLabel(advisory)}`);
+		}
+	}
+
+	const metadataCounts = audit?.metadata?.vulnerabilities;
+	if (!metadataCounts || typeof metadataCounts !== "object" || Array.isArray(metadataCounts)) {
+		errors.push("pnpm audit report must contain vulnerability metadata");
+	} else {
+		for (const severity of severityOrder) {
+			if (metadataCounts[severity] !== counts[severity])
+				errors.push(
+					`pnpm audit metadata mismatch for ${severity}: metadata ${metadataCounts[severity]}, advisories ${counts[severity]}`,
+				);
+		}
 	}
 
 	for (const advisory of advisories.filter((item) => item.severity === "critical")) {

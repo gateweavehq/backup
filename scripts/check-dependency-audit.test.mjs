@@ -176,6 +176,22 @@ test("rejects a mismatch between advisory entries and vulnerability metadata", (
 	);
 });
 
+test("rejects an advisory entry that is not an object", () => {
+	const audit = auditOf([]);
+	audit.advisories = { 1: null, 2: "high" };
+	const result = evaluateAudit(audit, { version: 1, acceptedHighAdvisories: [] });
+	assert.ok(result.errors.some((error) => error.includes("advisory 1 is not an object")));
+	assert.ok(result.errors.some((error) => error.includes("advisory 2 is not an object")));
+});
+
+test("rejects a severity that is not a string", () => {
+	const audit = auditOf([]);
+	audit.advisories = { 1: auditEntry({ severity: ["critical"] }) };
+	audit.metadata.vulnerabilities.critical = 1;
+	const result = evaluateAudit(audit, { version: 1, acceptedHighAdvisories: [] });
+	assert.ok(result.errors.some((error) => error.includes("unknown advisory severity critical")));
+});
+
 test("rejects an unknown advisory severity", () => {
 	const result = evaluateAudit(auditOf([auditEntry({ severity: "unexpected" })]), {
 		version: 1,

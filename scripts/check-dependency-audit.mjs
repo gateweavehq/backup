@@ -101,12 +101,17 @@ export function evaluateAudit(audit, policy) {
 	const errors = validatePolicy(policy);
 	if (!audit?.advisories || typeof audit.advisories !== "object" || Array.isArray(audit.advisories))
 		errors.push("pnpm audit report must contain advisories");
-	const advisories = Object.values(audit?.advisories ?? {}).filter(
-		(advisory) => advisory && typeof advisory === "object",
-	);
+	const advisories = [];
+	for (const [key, advisory] of Object.entries(audit?.advisories ?? {})) {
+		if (advisory && typeof advisory === "object" && !Array.isArray(advisory)) {
+			advisories.push(advisory);
+		} else {
+			errors.push(`pnpm audit advisory ${key} is not an object`);
+		}
+	}
 	const counts = Object.fromEntries(severityOrder.map((severity) => [severity, 0]));
 	for (const advisory of advisories) {
-		if (Object.hasOwn(counts, advisory.severity)) {
+		if (typeof advisory.severity === "string" && Object.hasOwn(counts, advisory.severity)) {
 			counts[advisory.severity] += 1;
 		} else {
 			errors.push(`unknown advisory severity ${advisory.severity}: ${advisoryLabel(advisory)}`);

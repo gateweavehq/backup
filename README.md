@@ -82,19 +82,19 @@ from that page alone.
 
 From a checkout, with the names of the example in [docs/deploy.md](docs/deploy.md), which has
 each step in full: the Worker, its bucket and its catalog are `my-backup`, and it backs up a D1
-database called `shop`.
+database called `shop`. `pnpm exec` runs the exact Wrangler version pinned by the repository.
 
 ```sh
 pnpm install
 cd apps/worker
-npx wrangler login
+pnpm exec wrangler login
 
 # 1. The key. Put it in a password manager before anything else.
 pnpm -w keygen
 
 # 2. The bucket that holds the backups, and the catalog.
-npx wrangler r2 bucket create my-backup
-npx wrangler d1 create my-backup
+pnpm exec wrangler r2 bucket create my-backup
+pnpm exec wrangler d1 create my-backup
 ```
 
 In `apps/worker/wrangler.jsonc`, at the top level: set `name`, the vault's `bucket_name`, the
@@ -113,14 +113,14 @@ catalog's `database_name` and the Workflow's `name` to `my-backup`, add the cata
 
 ```sh
 # 3. The catalog's tables, a lock on the bucket, the key, and the Worker.
-npx wrangler d1 migrations apply my-backup --remote
-npx wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
-npx wrangler secret put BACKUP_KEY
-npx wrangler deploy
+pnpm exec wrangler d1 migrations apply my-backup --remote
+pnpm exec wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
+pnpm exec wrangler secret put BACKUP_KEY
+pnpm exec wrangler deploy
 
 # 4. Run it once, with a restore test, and see how it went.
-npx wrangler workflows trigger my-backup '{"sources":["shop"],"test":true}'
-npx wrangler d1 execute my-backup --remote \
+pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"test":true}'
+pnpm exec wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, snapshot, row_count, error FROM run ORDER BY started_at DESC LIMIT 5"
 ```
 
@@ -138,10 +138,11 @@ export AWS_ENDPOINT_URL=https://<account id>.r2.cloudflarestorage.com
 node packages/cli/dist/gateweave-backup.mjs snapshots s3://my-backup/shop
 node packages/cli/dist/gateweave-backup.mjs check s3://my-backup/shop latest
 node packages/cli/dist/gateweave-backup.mjs restore s3://my-backup/shop latest --to ./restore
+cd apps/worker
 
 # 6. Into a new database, never the live one.
-npx wrangler d1 create shop-restored
-npx wrangler d1 execute shop-restored --remote --file ./restore/database.sql
+pnpm exec wrangler d1 create shop-restored
+pnpm exec wrangler d1 execute shop-restored --remote --file ../../restore/database.sql
 ```
 
 The CLI asks for the key without showing it, or reads it from `GATEWEAVE_BACKUP_KEY`, a file or

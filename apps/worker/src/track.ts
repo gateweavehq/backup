@@ -14,7 +14,7 @@ interface TrackEnv {
 	TRACK_EVENTS_KEY?: string;
 }
 
-export class TrackConfigError extends Error {
+class TrackConfigError extends Error {
 	override name = "TrackConfigError";
 }
 
@@ -42,8 +42,8 @@ export function trackOf(env: TrackEnv): TrackSettings | undefined {
 	return { endpoint: parsed.href, key };
 }
 
-export type TrackSignalKind = "backup-failed" | "restore-test-failed" | "backup-late";
-export type TrackSignalState = "open" | "cleared";
+type TrackSignalKind = "backup-failed" | "restore-test-failed" | "backup-late";
+type TrackSignalState = "open" | "cleared";
 
 export interface TrackSignal {
 	key: string;

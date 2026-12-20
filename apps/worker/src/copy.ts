@@ -87,8 +87,8 @@ export function copyTarget(env: CopyEnv, fetcher?: typeof fetch): CopyTarget | u
 }
 
 /** How much one step copies: this many objects, or bytes, whichever comes first. */
-export const COPY_OBJECTS = 200;
-export const COPY_BYTES = 256 * 1024 * 1024;
+const COPY_OBJECTS = 200;
+const COPY_BYTES = 256 * 1024 * 1024;
 
 export interface CopyProgress {
 	copied: number;

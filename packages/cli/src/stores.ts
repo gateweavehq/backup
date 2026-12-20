@@ -119,7 +119,7 @@ const TIMEOUT_MS = 120_000;
  * A repository in an S3-compatible bucket, read through core's S3Bucket. R2 takes its requests at
  * its S3 endpoint with an R2 API token's access key; so do AWS S3, B2 and MinIO.
  */
-export class S3Store implements ObjectStore {
+class S3Store implements ObjectStore {
 	readonly #bucket: S3Bucket;
 
 	constructor(options: S3Options) {

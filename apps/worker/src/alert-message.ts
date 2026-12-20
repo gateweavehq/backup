@@ -4,7 +4,7 @@
  * Every value is escaped, since error messages may hold any character.
  */
 
-export type Tone = "good" | "bad" | "late";
+type Tone = "good" | "bad" | "late";
 
 export interface AlertItem {
 	source: string;

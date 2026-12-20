@@ -41,7 +41,7 @@ async function openSqlite(path: string): Promise<DatabaseSync> {
 export const unfinished = new Set<string>();
 
 /** Something a restore refuses to do, such as write over a file that is there. */
-export class RestoreError extends Error {
+class RestoreError extends Error {
 	override name = "RestoreError";
 }
 
@@ -412,7 +412,7 @@ const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
  * a value that a header wouldn't carry as it is goes RFC 2047-encoded, which R2 decodes before it
  * stores the value. Metadata no header can carry stops the restore, naming the object.
  */
-export function headersOf(object: BucketObject): [string, string][] {
+function headersOf(object: BucketObject): [string, string][] {
 	const cannot = (what: string) =>
 		new RestoreError(
 			`${JSON.stringify(object.key)} has ${what}, which the S3 API can't carry. Restore it to a folder instead.`,

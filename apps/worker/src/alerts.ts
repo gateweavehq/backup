@@ -146,7 +146,7 @@ export async function deliver(
  * HMAC-SHA256 of `<id>.<timestamp>.<body>` under the secret, in `webhook-signature` as `v1,<base64>`.
  * The id is the same each time an alert is sent, so a receiver can drop a second copy.
  */
-export async function signedRequest(
+async function signedRequest(
 	alert: Alert,
 	webhook: { url: string; secret: Uint8Array<ArrayBuffer> },
 	at: Date,
@@ -323,7 +323,7 @@ const LATE_MS = 26 * HOUR_MS;
  */
 const STUCK_MS = 5 * HOUR_MS;
 
-export interface SourceLateness {
+interface SourceLateness {
 	source: string;
 	late: boolean;
 	label: string;
@@ -331,7 +331,7 @@ export interface SourceLateness {
 }
 
 /** How each source stands for the daily check, with the words its alert and Track signal use. */
-export async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> {
+async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> {
 	const states: SourceLateness[] = [];
 	for (const { name: source } of parseSources(env.SOURCES)) {
 		const run = await newestRun(env.CATALOG, source);

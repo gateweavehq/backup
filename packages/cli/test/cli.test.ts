@@ -1068,6 +1068,48 @@ describe("the bundle", () => {
 		expect(help.stdout).toBe(HELP);
 	});
 
+	it("shows, checks and restores a dump larger than the memory Node may use", async () => {
+		// Each command once read the whole dump into one string and its lines, so a
+		// dump past the heap limit, or past V8's string limit, crashed the restore.
+		const bundle = join(PACKAGE, "dist", "gateweave-backup.mjs");
+		if (!existsSync(bundle)) execFileSync(process.execPath, ["build.mjs"], { cwd: PACKAGE });
+		const dir = join(temp, `large-${crypto.randomUUID()}`);
+		const large = new MemoryStore();
+		const repo = await Repository.init(large, KEY);
+		const db = new DatabaseSync(":memory:");
+		db.exec("CREATE TABLE page (id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+		const insert = db.prepare("INSERT INTO page (body) VALUES (?)");
+		const rows = 20_000;
+		for (let n = 0; n < rows; n++)
+			insert.run(`${n}:`.padEnd(4096, String.fromCharCode(97 + (n % 26))));
+		await snapshotOf(repo, db, "2026-12-01T03:17:00Z");
+		db.close();
+		writeOut(large, dir);
+		const manifest = await repo.manifest((await repo.snapshots())[0] ?? "");
+		const dumpSize = manifest.files[0]?.size ?? 0;
+		const heapMiB = 48;
+		expect(dumpSize).toBeGreaterThan(heapMiB * 1024 * 1024);
+		const node = (args: string[]) =>
+			spawnSync(process.execPath, [`--max-old-space-size=${heapMiB}`, bundle, ...args], {
+				env: { ...process.env, GATEWEAVE_BACKUP_KEY: KEY },
+				encoding: "utf8",
+			});
+
+		const shown = node(["show", dir, "--json"]);
+		expect(shown.stderr).toBe("");
+		expect(JSON.parse(shown.stdout).database.rows).toBe(rows);
+		const checked = node(["check", dir]);
+		expect(checked.stderr).toBe("");
+		expect(checked.stdout).toContain(`${rows} rows`);
+		const out = join(temp, `large-out-${crypto.randomUUID()}`);
+		const restored = node(["restore", dir, "--to", out, "--as", "sqlite"]);
+		expect(restored.stderr).toBe("");
+		expect(restored.status).toBe(0);
+		const back = new DatabaseSync(join(out, readdirSync(out)[0] ?? ""));
+		expect(back.prepare("SELECT count(*) AS n FROM page").get()).toEqual({ n: rows });
+		back.close();
+	}, 180_000);
+
 	it("reads a key piped in from a password manager", () => {
 		const bundle = join(PACKAGE, "dist", "gateweave-backup.mjs");
 		const env = { ...process.env };

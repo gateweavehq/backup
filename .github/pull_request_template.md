@@ -6,7 +6,7 @@
 
 <!-- Commands you ran and what you checked by hand. -->
 
-- [ ] `pnpm verify` passes
+- [ ] `bun run verify` passes
 - [ ] Tests cover the change (every bug fix has a test that fails without it)
 
 ## Agents

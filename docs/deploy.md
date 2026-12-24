@@ -4,8 +4,8 @@ The Worker runs in the Cloudflare account whose data it backs up, so the data an
 pass through anyone else. It needs Workers Paid: a backup step needs minutes of CPU, and Workflows
 on Free get 10 ms a step.
 
-Run these from `apps/worker` in a checkout of this repository, after `pnpm install` at its root,
-logged in with `pnpm exec wrangler login`. `pnpm exec` uses the exact Wrangler version pinned in
+Run these from `apps/worker` in a checkout of this repository, after `bun install` at its root,
+logged in with `bun run wrangler login`. `bun run wrangler` uses the exact Wrangler version pinned in
 the repository; `npx` can pick another one.
 
 The names here are an example. The Worker, its bucket, its catalog and its Workflow are all called
@@ -15,18 +15,18 @@ in Durable Objects and a bucket of files. Use your own.
 ## 1. The key
 
 ```sh
-pnpm -w keygen
+bun run --cwd ../.. keygen
 ```
 
-prints a new master key (`-w` because the script is the repository root's, and these commands
-run in `apps/worker`). Put it in a password manager **before anything else**. Every backup is
+prints a new master key (`--cwd ../..` because the script is the repository root's, and these
+commands run in `apps/worker`). Put it in a password manager **before anything else**. Every backup is
 sealed with it, and without it none of them opens: nobody, Gateweave included, can recover it.
 
 ## 2. The bucket and the catalog
 
 ```sh
-pnpm exec wrangler r2 bucket create my-backup
-pnpm exec wrangler d1 create my-backup
+bun run wrangler r2 bucket create my-backup
+bun run wrangler d1 create my-backup
 ```
 
 `apps/worker/wrangler.jsonc` comes with `gateweave-backup` for all four names. At its top level,
@@ -35,14 +35,14 @@ the Workflow's `name` to yours, and put the `database_id` that `d1 create` print
 `database_name`. Then make the catalog's tables:
 
 ```sh
-pnpm exec wrangler d1 migrations apply my-backup --remote
+bun run wrangler d1 migrations apply my-backup --remote
 ```
 
 Lock the bucket, so that nothing can delete or overwrite a backup for 30 days: not a mistake, not a
 bad deploy, and not someone who gets hold of a token.
 
 ```sh
-pnpm exec wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
+bun run wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
 ```
 
 Retention still runs under a lock. What it would delete before the lock allows is left for a later
@@ -120,8 +120,8 @@ while the backup runs is copied as it answers rather than at one moment.
 ## 4. Set the key and deploy
 
 ```sh
-pnpm exec wrangler secret put BACKUP_KEY
-pnpm exec wrangler deploy
+bun run wrangler secret put BACKUP_KEY
+bun run wrangler deploy
 ```
 
 Paste the key when asked. The key goes first: the configuration requires it (`secrets.required`),
@@ -131,9 +131,9 @@ to hold the secret; say yes. Backups run every night at 03:17 UTC (`schedules` i
 ## 5. Run one now, and check it
 
 ```sh
-pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"]}'
-pnpm exec wrangler workflows instances describe my-backup latest
-pnpm exec wrangler d1 execute my-backup --remote \
+bun run wrangler workflows trigger my-backup '{"sources":["shop"]}'
+bun run wrangler workflows instances describe my-backup latest
+bun run wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, snapshot, row_count, error FROM run ORDER BY started_at DESC LIMIT 5"
 ```
 
@@ -157,8 +157,8 @@ Set `JURISDICTION` to the bucket's jurisdiction (`"eu"` or `"fedramp"`), so rest
 too. To test now, add `"test": true` to a run, and read the outcome in the catalog:
 
 ```sh
-pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"test":true}'
-pnpm exec wrangler d1 execute my-backup --remote \
+bun run wrangler workflows trigger my-backup '{"sources":["shop"],"test":true}'
+bun run wrangler d1 execute my-backup --remote \
   --command "SELECT source, snapshot, status, row_count, error FROM restore_test ORDER BY tested_at DESC LIMIT 5"
 ```
 
@@ -173,7 +173,7 @@ kept in the catalog's `alert` table, sent or not; set up where they go, by email
 both.
 
 **Email** needs [Email Service](https://developers.cloudflare.com/email-service/) sending from a
-domain of yours (`pnpm exec wrangler email sending enable example.com`). Add the binding and the sender
+domain of yours (`bun run wrangler email sending enable example.com`). Add the binding and the sender
 to `wrangler.jsonc`:
 
 ```jsonc
@@ -185,7 +185,7 @@ and give where alerts go as a secret, so no address is in the repository: one or
 separated by commas.
 
 ```sh
-pnpm exec wrangler secret put ALERT_TO
+bun run wrangler secret put ALERT_TO
 ```
 
 **A webhook** gets a POST of JSON, `{"type":"backup.alert","timestamp":…,"data":{"key","subject","text"}}`,
@@ -198,8 +198,8 @@ A setting that is there but wrong stops alerts, not backups, and the catalog say
 that alerts arrive, add `"alert": true` to a run, which sends one even if nothing failed:
 
 ```sh
-pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"alert":true}'
-pnpm exec wrangler d1 execute my-backup --remote \
+bun run wrangler workflows trigger my-backup '{"sources":["shop"],"alert":true}'
+bun run wrangler d1 execute my-backup --remote \
   --command "SELECT key, subject, sent_to, sent_at, error FROM alert ORDER BY made_at DESC LIMIT 5"
 ```
 
@@ -218,7 +218,7 @@ failed backup, a failed restore test and a late backup, cleared by the next succ
 its key into the `TRACK_EVENTS_KEY` secret:
 
 ```sh
-pnpm exec wrangler secret put TRACK_EVENTS_KEY   # the source key, gws_...
+bun run wrangler secret put TRACK_EVENTS_KEY   # the source key, gws_...
 ```
 
 Both are optional together: unset, nothing is queued or sent. A wrong pair is ignored rather than
@@ -255,9 +255,9 @@ signed for, both from the provider's page for the bucket (`auto` is R2's). Deplo
 key:
 
 ```sh
-pnpm exec wrangler deploy
-pnpm exec wrangler secret put COPY_ACCESS_KEY_ID
-pnpm exec wrangler secret put COPY_SECRET_ACCESS_KEY
+bun run wrangler deploy
+bun run wrangler secret put COPY_ACCESS_KEY_ID
+bun run wrangler secret put COPY_SECRET_ACCESS_KEY
 ```
 
 The copy runs after a source's backup, prune and restore test, still under its lock, 200 objects or
@@ -266,7 +266,7 @@ its chunks, and the next step or run goes on from what is there. The catalog's `
 row per source and run:
 
 ```sh
-pnpm exec wrangler d1 execute my-backup --remote \
+bun run wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, object_count, size, snapshot_count, error FROM copy ORDER BY copied_at DESC LIMIT 5"
 ```
 

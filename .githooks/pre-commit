@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pre-commit hook: scan the staged changes with gitleaks. Installed by `pnpm install`
+# Pre-commit hook: scan the staged changes with gitleaks. Installed by `bun install`
 # (the prepare step runs scripts/secret-scan/install-hook.mjs). Without gitleaks on PATH it says
 # how to install it and lets the commit through; the Secret scan job in CI still checks the push.
 if ! command -v gitleaks >/dev/null 2>&1; then

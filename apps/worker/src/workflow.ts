@@ -974,7 +974,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		try {
 			parseMasterKey(key ?? "");
 		} catch {
-			throw new NonRetryableError("BACKUP_KEY isn't a backup key. Make one with `pnpm keygen`.");
+			throw new NonRetryableError("BACKUP_KEY isn't a backup key. Make one with `bun run keygen`.");
 		}
 		const store = new R2Store(this.env.VAULT, `${source.name}/`);
 		try {

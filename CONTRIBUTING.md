@@ -15,13 +15,13 @@ Say in the issue that you're taking one.
 
 ## Setup
 
-You need Node.js 24 (see `.node-version`; 22.13 or later works) and pnpm 12. Nothing else: the
+You need Node.js 24 (see `.node-version`; 22.13 or later works) and Bun 1.5. Nothing else: the
 tests run the Worker in workerd on your machine, with local stand-ins for D1, R2, Durable Objects
 and Workflows, and need no Cloudflare account.
 
 ```sh
-pnpm install
-pnpm verify      # Biome check, typecheck and every test: what CI runs
+bun install
+bun run verify      # Biome check, typecheck and every test: what CI runs
 ```
 
 See the [README](README.md) for what Backup does, [docs/architecture.md](docs/architecture.md)
@@ -40,11 +40,11 @@ A bot asks you to sign on your first pull request. To sign, reply with the sente
 ## Before you open a pull request
 
 ```sh
-pnpm verify
+bun run verify
 ```
 
-`pnpm format` fixes most Biome findings. While iterating, scope a command to one package, for
-example `pnpm --filter @gateweave/backup-core test`.
+`bun run format` fixes most Biome findings. While iterating, scope a command to one package, for
+example `bun run --cwd packages/core test`.
 
 Fill in the pull request template: it asks how you tested the change and what a deployment has to
 do when it takes it. You don't need to edit `CHANGELOG.md`; it is written when a version is
@@ -89,7 +89,7 @@ work with:
 - The pull request template asks which agent helped, if any. That is for disclosure only.
 
 [AGENTS.md](AGENTS.md) gives agents the project's commands,
-invariants and conventions. You remain responsible for the change: review it, run `pnpm verify`,
+invariants and conventions. You remain responsible for the change: review it, run `bun run verify`,
 and make sure you can explain it in review. Commits carry no AI attribution.
 
 ## Reporting bugs

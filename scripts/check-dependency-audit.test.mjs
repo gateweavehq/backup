@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
 	evaluateAudit,
-	pnpmAuditInvocation,
-	runPnpmAudit,
+	fromBunAudit,
+	runBunAudit,
 	validatePolicy,
 } from "./check-dependency-audit.mjs";
 
@@ -171,7 +171,7 @@ test("rejects a mismatch between advisory entries and vulnerability metadata", (
 	const result = evaluateAudit(audit, { version: 1, acceptedHighAdvisories: [] });
 	assert.ok(
 		result.errors.some((error) =>
-			error.includes("pnpm audit metadata mismatch for moderate: metadata 0, advisories 1"),
+			error.includes("audit metadata mismatch for moderate: metadata 0, advisories 1"),
 		),
 	);
 });
@@ -229,31 +229,61 @@ test("rejects duplicate accepted advisory keys", () => {
 	);
 });
 
-test("parses audit JSON when pnpm exits nonzero for findings", async () => {
-	const audit = auditOf([auditEntry()]);
-	const failure = Object.assign(new Error("exit code 1"), { stdout: JSON.stringify(audit) });
+test("parses audit JSON when Bun exits nonzero for findings", async () => {
 	const exec = async () => {
-		throw failure;
+		throw Object.assign(new Error("exit code 1"), {
+			code: 1,
+			stdout: JSON.stringify({ example: [{ id: 1, severity: "moderate" }] }),
+		});
 	};
-	assert.deepEqual(await runPnpmAudit({ exec }), audit);
+	const audit = await runBunAudit({ exec });
+	assert.equal(audit.advisories[1].module_name, "example");
+	assert.equal(audit.metadata.vulnerabilities.moderate, 1);
 });
 
-test("uses the running package manager without a shell for the audit subprocess", () => {
-	assert.deepEqual(pnpmAuditInvocation({}), { command: "pnpm", args: ["audit", "--json"] });
-	assert.deepEqual(pnpmAuditInvocation({ npm_execpath: "C:\\tools\\pnpm.exe" }), {
-		command: "C:\\tools\\pnpm.exe",
-		args: ["audit", "--json"],
-	});
-	assert.deepEqual(
-		pnpmAuditInvocation({
-			npm_execpath: "C:\\tools\\pnpm\\bin\\pnpm.cjs",
-			npm_node_execpath: "C:\\tools\\node.exe",
-		}),
-		{
-			command: "C:\\tools\\node.exe",
-			args: ["C:\\tools\\pnpm\\bin\\pnpm.cjs", "audit", "--json"],
-		},
-	);
+test("uses the running package manager without a shell for the audit subprocess", async () => {
+	const exec = async (command, args, options) => {
+		assert.equal(command, "bun");
+		assert.deepEqual(args, ["audit", "--json"]);
+		assert.equal(options.shell, undefined);
+		return { stdout: "{}" };
+	};
+	assert.deepEqual(await runBunAudit({ exec }), auditOf([]));
+});
+
+test("fails closed on invalid or incomplete registry responses", async () => {
+	const item = { id: 1, severity: "low" };
+	for (const raw of [
+		null,
+		[],
+		{ error: "offline" },
+		{ a: [] },
+		{ a: [null] },
+		{ a: [{ id: 1, severity: "unknown" }] },
+		{ a: [item, item] },
+	]) {
+		assert.throws(() => fromBunAudit(raw));
+	}
+	for (const [code, stdout] of [
+		[1, "{}"],
+		[1, "offline"],
+		[2, JSON.stringify({ a: [item] })],
+	]) {
+		const exec = async () => {
+			throw Object.assign(new Error("audit failed"), { code, stdout });
+		};
+		await assert.rejects(runBunAudit({ exec }));
+	}
+});
+
+test("a registry id alone never authorizes a high or critical finding", () => {
+	const high = auditEntry();
+	const critical = auditEntry({ id: 2, severity: "critical" });
+	const report = fromBunAudit({ example: [high, critical] });
+	const result = evaluateAudit(report, { version: 1, acceptedHighAdvisories: [policyEntry(high)] });
+	assert.equal(result.acceptedHighCount, 0);
+	assert.ok(result.errors.some((error) => error.includes("must have findings")));
+	assert.ok(result.errors.some((error) => error.includes("critical advisory")));
 });
 
 test("the checked-in policy is structurally valid and exact", () => {

@@ -89,7 +89,7 @@
 		"COPY_REGION": ""
 	},
 	"secrets": {
-		// The master key, from `pnpm keygen`. Keep a copy somewhere safe: without it, no backup
+		// The master key, from `bun run keygen`. Keep a copy somewhere safe: without it, no backup
 		// opens, and nobody can recover it.
 		"required": ["BACKUP_KEY"]
 	},

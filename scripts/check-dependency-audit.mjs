@@ -100,13 +100,13 @@ function shapeSummary(shape) {
 export function evaluateAudit(audit, policy) {
 	const errors = validatePolicy(policy);
 	if (!audit?.advisories || typeof audit.advisories !== "object" || Array.isArray(audit.advisories))
-		errors.push("pnpm audit report must contain advisories");
+		errors.push("audit report must contain advisories");
 	const advisories = [];
 	for (const [key, advisory] of Object.entries(audit?.advisories ?? {})) {
 		if (advisory && typeof advisory === "object" && !Array.isArray(advisory)) {
 			advisories.push(advisory);
 		} else {
-			errors.push(`pnpm audit advisory ${key} is not an object`);
+			errors.push(`audit advisory ${key} is not an object`);
 		}
 	}
 	const counts = Object.fromEntries(severityOrder.map((severity) => [severity, 0]));
@@ -120,12 +120,12 @@ export function evaluateAudit(audit, policy) {
 
 	const metadataCounts = audit?.metadata?.vulnerabilities;
 	if (!metadataCounts || typeof metadataCounts !== "object" || Array.isArray(metadataCounts)) {
-		errors.push("pnpm audit report must contain vulnerability metadata");
+		errors.push("audit report must contain vulnerability metadata");
 	} else {
 		for (const severity of severityOrder) {
 			if (metadataCounts[severity] !== counts[severity])
 				errors.push(
-					`pnpm audit metadata mismatch for ${severity}: metadata ${metadataCounts[severity]}, advisories ${counts[severity]}`,
+					`audit metadata mismatch for ${severity}: metadata ${metadataCounts[severity]}, advisories ${counts[severity]}`,
 				);
 		}
 	}
@@ -179,35 +179,61 @@ export function evaluateAudit(audit, policy) {
 	return { errors, counts, acceptedHighCount: acceptedHigh.length, acceptedHigh };
 }
 
-export function pnpmAuditInvocation(env = process.env) {
-	const manager = env.npm_execpath;
-	if (!manager) return { command: "pnpm", args: ["audit", "--json"] };
-	if (/\.(cjs|mjs|js)$/i.test(manager)) {
-		return {
-			command: env.npm_node_execpath || process.execPath,
-			args: [manager, "audit", "--json"],
-		};
+// Bun reports the registry's bulk response, keyed by package. It does not report
+// dependency paths. Never infer them from the policy or accept a high by id alone.
+export function fromBunAudit(raw) {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new Error("Expected a Bun audit response keyed by package");
 	}
-	return { command: manager, args: ["audit", "--json"] };
+	const advisories = {};
+	const counts = Object.fromEntries(severityOrder.map((severity) => [severity, 0]));
+	for (const [name, entries] of Object.entries(raw)) {
+		if (!name || !Array.isArray(entries) || !entries.length) {
+			throw new Error("Invalid package in Bun audit response");
+		}
+		for (const entry of entries) {
+			if (
+				!Number.isSafeInteger(entry?.id) ||
+				typeof entry.severity !== "string" ||
+				!Object.hasOwn(counts, entry.severity) ||
+				Object.hasOwn(advisories, entry.id)
+			)
+				throw new Error("Invalid or duplicate advisory in Bun audit response");
+			counts[entry.severity] += 1;
+			advisories[entry.id] = {
+				id: entry.id,
+				severity: entry.severity,
+				module_name: name,
+				url: entry.url,
+			};
+		}
+	}
+	return { advisories, metadata: { vulnerabilities: counts } };
 }
 
-export async function runPnpmAudit({ cwd = process.cwd(), exec = execFileAsync } = {}) {
+export async function runBunAudit({ cwd = process.cwd(), exec = execFileAsync } = {}) {
 	const options = { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 };
-	const invocation = pnpmAuditInvocation();
+	let stdout;
+	let nonzero = false;
 	try {
-		const { stdout } = await exec(invocation.command, invocation.args, options);
-		return JSON.parse(stdout);
+		({ stdout } = await exec("bun", ["audit", "--json"], options));
 	} catch (error) {
-		if (typeof error.stdout === "string" && error.stdout.trim().startsWith("{"))
-			return JSON.parse(error.stdout);
-		throw new Error(`pnpm audit did not produce JSON: ${error.message}`);
+		// A failing audit can still carry findings. A tool failure cannot mean clean.
+		if (error.code !== 1 || typeof error.stdout !== "string") throw error;
+		nonzero = true;
+		stdout = error.stdout;
 	}
+	const report = fromBunAudit(JSON.parse(stdout));
+	if (nonzero && Object.keys(report.advisories).length === 0) {
+		throw new Error("Bun audit failed without returning any findings");
+	}
+	return report;
 }
 
 export async function checkDependencyAudit({ cwd = process.cwd(), policyPath, exec } = {}) {
 	const policyUrl = policyPath ?? new URL("./dependency-audit-policy.json", import.meta.url);
 	const policy = JSON.parse(await readFile(policyUrl, "utf8"));
-	const audit = await runPnpmAudit({ cwd, exec });
+	const audit = await runBunAudit({ cwd, exec });
 	return evaluateAudit(audit, policy);
 }
 

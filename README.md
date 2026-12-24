@@ -77,25 +77,26 @@ from that page alone.
   Worker's configuration asks for the five minutes of CPU a step may have on Paid. R2 is
   subscribed to separately in the dashboard and has a free allowance.
 - **The app's Workers in the same account.** Sources are bindings, not API tokens.
-- **Node.js 24** (22.13 or later works) and **pnpm 12**, for Wrangler and the restore CLI.
+- **Node.js 24** (22.13 or later works) and **Bun 1.5**, for Wrangler and the restore CLI.
+  Bun installs the packages and starts the scripts, which run on Node.
 
 ## Quick start
 
 From a checkout, with the names of the example in [docs/deploy.md](docs/deploy.md), which has
 each step in full: the Worker, its bucket and its catalog are `my-backup`, and it backs up a D1
-database called `shop`. `pnpm exec` runs the exact Wrangler version pinned by the repository.
+database called `shop`. `bun run wrangler` runs the exact Wrangler version pinned by the repository.
 
 ```sh
-pnpm install
+bun install
 cd apps/worker
-pnpm exec wrangler login
+bun run wrangler login
 
 # 1. The key. Put it in a password manager before anything else.
-pnpm -w keygen
+bun run --cwd ../.. keygen
 
 # 2. The bucket that holds the backups, and the catalog.
-pnpm exec wrangler r2 bucket create my-backup
-pnpm exec wrangler d1 create my-backup
+bun run wrangler r2 bucket create my-backup
+bun run wrangler d1 create my-backup
 ```
 
 In `apps/worker/wrangler.jsonc`, at the top level: set `name`, the vault's `bucket_name`, the
@@ -114,19 +115,19 @@ catalog's `database_name` and the Workflow's `name` to `my-backup`, add the cata
 
 ```sh
 # 3. The catalog's tables, a lock on the bucket, the key, and the Worker.
-pnpm exec wrangler d1 migrations apply my-backup --remote
-pnpm exec wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
-pnpm exec wrangler secret put BACKUP_KEY
-pnpm exec wrangler deploy
+bun run wrangler d1 migrations apply my-backup --remote
+bun run wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
+bun run wrangler secret put BACKUP_KEY
+bun run wrangler deploy
 
 # 4. Where alerts go. Without this, a failed backup is kept only in the catalog,
 #    and every run and daily check warns. A webhook takes two secrets:
-pnpm exec wrangler secret put ALERT_WEBHOOK_URL
-pnpm exec wrangler secret put ALERT_WEBHOOK_SECRET
+bun run wrangler secret put ALERT_WEBHOOK_URL
+bun run wrangler secret put ALERT_WEBHOOK_SECRET
 
 # 5. Run it once, with a restore test and a test alert, and see how it went.
-pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"test":true,"alert":true}'
-pnpm exec wrangler d1 execute my-backup --remote \
+bun run wrangler workflows trigger my-backup '{"sources":["shop"],"test":true,"alert":true}'
+bun run wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, snapshot, row_count, error FROM run ORDER BY started_at DESC LIMIT 5"
 ```
 
@@ -139,7 +140,7 @@ Then restore it once, with nothing but the key and a read-only R2 token
 ```sh
 # 6. Build the CLI: one file, to keep beside the key.
 cd ../..
-pnpm build
+bun run build
 
 export AWS_ACCESS_KEY_ID=…
 export AWS_SECRET_ACCESS_KEY=…
@@ -150,8 +151,8 @@ node packages/cli/dist/gateweave-backup.mjs restore s3://my-backup/shop latest -
 cd apps/worker
 
 # 7. Into a new database, never the live one.
-pnpm exec wrangler d1 create shop-restored
-pnpm exec wrangler d1 execute shop-restored --remote --file ../../restore/database.sql
+bun run wrangler d1 create shop-restored
+bun run wrangler d1 execute shop-restored --remote --file ../../restore/database.sql
 ```
 
 The CLI asks for the key without showing it, or reads it from `GATEWEAVE_BACKUP_KEY`, a file or

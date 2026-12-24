@@ -8,7 +8,7 @@
 	"files": {
 		"includes": [
 			"**",
-			"!pnpm-lock.yaml",
+			"!bun.lock",
 			"!**/worker-configuration.d.ts",
 			"!**/migrations/meta",
 			"!**/test/fixtures"

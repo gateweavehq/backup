@@ -23,17 +23,19 @@ entrypoint is asked.
 
 ## Commands
 
-Requirements: Node.js 24 (see `.node-version`; 22.13+ works) and pnpm 12.
+Requirements: Node.js 24 (see `.node-version`; 22.13+ works) and Bun 1.5. Bun installs packages and
+runs scripts, and the scripts run on Node: see [docs/bun.md](docs/bun.md). Always write `bun run`,
+since `bun build` and `bun test` are commands of Bun's own.
 
-| Command          | Purpose                                                |
-| ---------------- | ------------------------------------------------------ |
-| `pnpm install`   | Install dependencies                                   |
-| `pnpm check`     | Biome lint and format (`pnpm format` fixes most)       |
-| `pnpm typecheck` | Type-check every package                               |
-| `pnpm test`      | Run every test suite                                   |
-| `pnpm verify`    | Everything CI runs                                     |
-| `pnpm keygen`    | Print a new master key                                 |
-| `pnpm build`     | Bundle the restore CLI into one file (docs/restore.md) |
+| Command             | Purpose                                                |
+| ------------------- | ------------------------------------------------------ |
+| `bun install`       | Install dependencies                                   |
+| `bun run check`     | Biome lint and format (`bun run format` fixes most)    |
+| `bun run typecheck` | Type-check every package                               |
+| `bun run test`      | Run every test suite                                   |
+| `bun run verify`    | Everything CI runs                                     |
+| `bun run keygen`    | Print a new master key                                 |
+| `bun run build`     | Bundle the restore CLI into one file (docs/restore.md) |
 
 ## Invariants
 
@@ -52,11 +54,12 @@ Requirements: Node.js 24 (see `.node-version`; 22.13+ works) and pnpm 12.
 ## Code style
 
 - TypeScript is strict, with `noUncheckedIndexedAccess`. Avoid `any` and non-null assertions.
-- Biome formats: tabs, 100 columns, double quotes. Don't hand-format; run `pnpm format`.
+- Biome formats: tabs, 100 columns, double quotes. Don't hand-format; run `bun run format`.
 - `packages/core` runs in Workers and Node alike: Web Crypto, streams and `TextEncoder` only.
 - Prefer `#private` fields, named exports and small modules.
 - Comments explain why, not what.
-- Dependencies are pinned to exact versions, shared ones in the `catalog:` of `pnpm-workspace.yaml`.
+- Dependencies are pinned to exact versions, shared ones in `workspaces.catalog` of the root
+  `package.json`, and a new version must be 14 days old ([docs/bun.md](docs/bun.md#changing-dependencies)).
 
 ## Testing
 

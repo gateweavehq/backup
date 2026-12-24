@@ -17,21 +17,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile
       # Audit output is not made green by suppression flags: critical findings always fail,
       # and each accepted high finding must match the exact advisory id and dependency paths in
       # scripts/dependency-audit-policy.json. A fixed finding therefore fails until its stale
       # acceptance is deleted, while any new high path fails as unreviewed exposure.
       - name: Audit dependency policy
-        run: pnpm run audit:dependencies
+        run: bun run audit:dependencies
       - name: Lint and format
-        run: pnpm check
+        run: bun run check
       - name: Typecheck
-        run: pnpm typecheck
+        run: bun run typecheck
       - name: Test
-        run: pnpm test
+        run: bun run test

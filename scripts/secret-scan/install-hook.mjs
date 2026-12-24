@@ -1,4 +1,4 @@
-// Runs from the `prepare` step of package.json, so `pnpm install` (or `npm install`) wires the tracked
+// Runs from the `prepare` step of package.json, so `bun install` (or `npm install`) wires the tracked
 // .githooks/pre-commit into git. It never fails the install and it never takes over hooks that exist:
 //   - it does not touch core.hooksPath, so a hooks path set at any level (system, global, local) keeps
 //     working, and if one is set (even to an empty value) the script stops and says so;

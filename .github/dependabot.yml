@@ -5,17 +5,29 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Waits 14 days, the age the install requires of a package, so it proposes no version the
+    # install would refuse. Security updates come at once.
+    cooldown:
+      default-days: 14
     commit-message:
       prefix: ci
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # A major version comes by hand, in a reviewed pull request of its own.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # One weekly pull request for npm updates, so pinned versions do not drift far.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    # Waits 14 days, the age the install requires of a package, so it proposes no version the
+    # install would refuse. Security updates come at once.
+    cooldown:
+      default-days: 14
     commit-message:
       prefix: chore
       include: scope
@@ -23,4 +35,8 @@ updates:
       dependencies:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # A major version comes by hand, in a reviewed pull request of its own.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5

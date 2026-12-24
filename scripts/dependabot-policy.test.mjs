@@ -29,3 +29,9 @@ for (const entry of entries) {
 		);
 	});
 }
+
+test("Dependabot updates packages through bun.lock", () => {
+	const ecosystems = entries.map((entry) => entry.split("\n")[0]?.trim());
+	assert.ok(ecosystems.includes("bun"), "the package ecosystem must be bun, which reads bun.lock");
+	assert.ok(!ecosystems.includes("npm"), "npm would look for a lock this repository no longer has");
+});

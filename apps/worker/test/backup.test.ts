@@ -41,6 +41,8 @@ import {
 	deliver,
 	destinationsOf,
 	lateAlert,
+	NO_DESTINATION,
+	nowhereWarning,
 	runAlert,
 } from "../src/alerts";
 import {
@@ -2325,6 +2327,34 @@ describe("alerts", () => {
 		expect(await crypto.subtle.verify("HMAC", key, mac, signed)).toBe(true);
 	});
 
+	it("warn when they have nowhere to go, in a run and in the daily check", async () => {
+		expect(nowhereWarning({})).toBe(NO_DESTINATION);
+		expect(nowhereWarning({ ALERT_FROM: " ", ALERT_TO: "" })).toBe(NO_DESTINATION);
+		const { binding } = mailbox();
+		const email = { ALERT_FROM: "backup@example.com", ALERT_TO: "owner@example.com" };
+		expect(nowhereWarning({ ...email, EMAIL: binding })).toBeUndefined();
+		const webhook = { ALERT_WEBHOOK_URL: "https://hooks.example/", ALERT_WEBHOOK_SECRET: SECRET };
+		expect(nowhereWarning(webhook)).toBeUndefined();
+		// A wrong setting is refused when sending, and the catalog keeps why: not this warning.
+		expect(nowhereWarning({ ALERT_WEBHOOK_URL: "hooks.example" })).toBeUndefined();
+
+		// The test Worker sets no destination, like a deploy that follows the Quick start without
+		// its alert step. A warning, not a refusal: the run still completes.
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const result = await backUp("nowhere", { sources: ["app"] }, undefined, async (instance) => {
+				expect(await instance.waitForStepResult({ name: "alerts: nowhere to send" })).toBe(
+					NO_DESTINATION,
+				);
+			});
+			expect(result).toMatchObject({ ended: "complete", output: [{ status: "ok" }] });
+			expect(await checkBackups(env, Date.now())).toMatchObject({ warning: NO_DESTINATION });
+			expect(warn).toHaveBeenCalledWith(NO_DESTINATION);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
 	it("go nowhere when nothing is set up, and refuse a setting that is there but wrong", () => {
 		expect(destinationsOf({})).toEqual({});
 		expect(destinationsOf({ ALERT_FROM: " ", ALERT_TO: "" })).toEqual({});
@@ -2535,7 +2565,11 @@ describe("alerts", () => {
 		await startedRun("objects", HOUR, "ok");
 		await startedRun("files", HOUR, "ok");
 		await startedRun("cache", HOUR, "ok");
-		expect(await checkBackups(env, Date.now())).toEqual({ late: false, sent: 1 });
+		expect(await checkBackups(env, Date.now())).toEqual({
+			late: false,
+			sent: 1,
+			warning: NO_DESTINATION,
+		});
 		expect(await alerts()).toEqual([
 			expect.objectContaining({ key: "run:unsent", sent_to: "", error: null }),
 		]);
@@ -2582,7 +2616,11 @@ describe("alerts", () => {
 		]);
 
 		// Once a day, however often the check runs.
-		expect(await checkBackups(env, Date.now())).toEqual({ late: true, sent: 0 });
+		expect(await checkBackups(env, Date.now())).toEqual({
+			late: true,
+			sent: 0,
+			warning: NO_DESTINATION,
+		});
 		expect(await alerts()).toHaveLength(1);
 	});
 
@@ -2672,7 +2710,11 @@ describe("alerts", () => {
 		await startedRun("objects", 6 * HOUR, "ok");
 		await startedRun("files", 6 * HOUR, "ok");
 		await startedRun("cache", 6 * HOUR, "ok");
-		expect(await checkBackups(env, Date.now())).toEqual({ late: false, sent: 0 });
+		expect(await checkBackups(env, Date.now())).toEqual({
+			late: false,
+			sent: 0,
+			warning: NO_DESTINATION,
+		});
 		expect(await alerts()).toEqual([]);
 	});
 });

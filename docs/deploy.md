@@ -206,6 +206,10 @@ pnpm exec wrangler d1 execute my-backup --remote \
 `sent_to` lists where it went; it is empty when nothing is set up. An alert that couldn't go keeps
 its `error`, and the daily check sends it again for three days.
 
+With neither email nor a webhook set up, alerts are kept but go nowhere. Each run then warns, in a
+step called `alerts: nowhere to send` (`wrangler workflows instances describe my-backup latest`)
+and in its log, and so does the daily check. It is a warning: the backups still run.
+
 ### Reporting into Track
 
 Backup can also report into Track's sources and signals: one signal per source and kind for a

@@ -92,6 +92,24 @@ export function destinationsOf(env: AlertSettings): Destinations {
 	return destinations;
 }
 
+/** What a run and the daily check say when alerts are set up to go nowhere. */
+export const NO_DESTINATION =
+	"No alert destination is set, so failed backups, failed restore tests and late backups are kept only in the catalog's alert table. Set ALERT_FROM and ALERT_TO, or ALERT_WEBHOOK_URL and ALERT_WEBHOOK_SECRET: docs/deploy.md, Alerts.";
+
+/**
+ * The warning for alerts that have nowhere to go, or undefined when they have somewhere. A setting
+ * that is there but wrong is not this: sending refuses it, and the catalog keeps why.
+ */
+export function nowhereWarning(env: AlertSettings): string | undefined {
+	let destinations: Destinations;
+	try {
+		destinations = destinationsOf(env);
+	} catch {
+		return undefined;
+	}
+	return destinations.email || destinations.webhook ? undefined : NO_DESTINATION;
+}
+
 /** The webhook's signing secret, as Standard Webhooks writes one: base64, `whsec_` or not. */
 function webhookSecret(value: string | undefined): Uint8Array<ArrayBuffer> {
 	const text = (value ?? "").trim().replace(/^whsec_/, "");
@@ -450,7 +468,9 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 	}
 	if (errors.length > 0) throw new Error(`Alerts weren't sent. ${errors.join(" ")}`);
 	if (configError) throw configError;
-	return { late: late !== undefined, sent: due.length };
+	const warning = nowhereWarning(env);
+	if (warning) console.warn(warning);
+	return { late: late !== undefined, sent: due.length, ...(warning && { warning }) };
 }
 
 function list(names: string[]): string {

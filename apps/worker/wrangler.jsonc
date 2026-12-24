@@ -73,8 +73,8 @@
 		// empty for anywhere.
 		"JURISDICTION": "",
 		// Who email alerts come from, as "Name <address>" or an address, on a domain Email Service
-		// sends from. Where they go is the secret ALERT_TO. Empty sends none: see docs/deploy.md,
-		// which also has alerts by webhook.
+		// sends from. Where they go is the secret ALERT_TO. Empty sends none, and with no webhook
+		// either each run warns: see docs/deploy.md, which also has alerts by webhook.
 		"ALERT_FROM": "",
 		// Track's events endpoint for Backup's source, when it reports there. Its key is the secret
 		// TRACK_EVENTS_KEY; empty sends no events: docs/deploy.md.

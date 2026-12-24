@@ -34,7 +34,14 @@ import {
 	writeKvIndex,
 } from "@gateweave/backup-core";
 import { when } from "./alert-message";
-import { type Alert, AlertConfigError, runAlert, sendAlert, sourcesConfigAlert } from "./alerts";
+import {
+	type Alert,
+	AlertConfigError,
+	nowhereWarning,
+	runAlert,
+	sendAlert,
+	sourcesConfigAlert,
+} from "./alerts";
 import {
 	type BackupService,
 	d1Reader,
@@ -244,6 +251,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const asked = event.payload?.alert === true;
 		if (problems.length > 0 || asked || results.some((r) => r.consistencyWarning)) {
 			await this.#alert(() => runAlert(event.instanceId, results, asked, new Date()), step);
+		}
+		// Said in the run's steps and its log, every run, so a deploy without alerts is seen early.
+		// A warning, not a failure: the backups themselves are fine.
+		const nowhere = nowhereWarning(this.env);
+		if (nowhere) {
+			console.warn(nowhere);
+			await step.do("alerts: nowhere to send", QUICK, async () => nowhere);
 		}
 		try {
 			await step.do("track: report", ALERT, () => reportRun(this.env, results));

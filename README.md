@@ -119,17 +119,25 @@ pnpm exec wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days
 pnpm exec wrangler secret put BACKUP_KEY
 pnpm exec wrangler deploy
 
-# 4. Run it once, with a restore test, and see how it went.
-pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"test":true}'
+# 4. Where alerts go. Without this, a failed backup is kept only in the catalog,
+#    and every run and daily check warns. A webhook takes two secrets:
+pnpm exec wrangler secret put ALERT_WEBHOOK_URL
+pnpm exec wrangler secret put ALERT_WEBHOOK_SECRET
+
+# 5. Run it once, with a restore test and a test alert, and see how it went.
+pnpm exec wrangler workflows trigger my-backup '{"sources":["shop"],"test":true,"alert":true}'
 pnpm exec wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, snapshot, row_count, error FROM run ORDER BY started_at DESC LIMIT 5"
 ```
+
+For alerts by email instead, or as well, [docs/deploy.md](docs/deploy.md#alerts) has the binding,
+`ALERT_FROM` and the `ALERT_TO` secret. The run in step 5 sends a test alert, so you see it arrive.
 
 Then restore it once, with nothing but the key and a read-only R2 token
 ([docs/restore.md](docs/restore.md)):
 
 ```sh
-# 5. Build the CLI: one file, to keep beside the key.
+# 6. Build the CLI: one file, to keep beside the key.
 cd ../..
 pnpm build
 
@@ -141,7 +149,7 @@ node packages/cli/dist/gateweave-backup.mjs check s3://my-backup/shop latest
 node packages/cli/dist/gateweave-backup.mjs restore s3://my-backup/shop latest --to ./restore
 cd apps/worker
 
-# 6. Into a new database, never the live one.
+# 7. Into a new database, never the live one.
 pnpm exec wrangler d1 create shop-restored
 pnpm exec wrangler d1 execute shop-restored --remote --file ../../restore/database.sql
 ```

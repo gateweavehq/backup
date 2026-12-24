@@ -13,18 +13,18 @@ import {
 	type DumpSummary,
 	describeStatement,
 	type FileEntry,
-	fromUtf8,
 	ident,
 	isDumpFile,
 	type Manifest,
 	objectOf,
+	planRestore,
 	type Repository,
 	RepositoryError,
+	type RestorePlan,
 	readBucketIndex,
-	restoreSql,
+	readDumpLines,
+	restoreSqlStream,
 	sendable,
-	splitLines,
-	summarizeDump,
 } from "@gateweave/backup-core";
 import { type Placed, PUT_LIMIT, type S3Target } from "./stores";
 
@@ -105,8 +105,31 @@ function dumpsOf(manifest: Manifest, object?: string): Dump[] {
 	return found;
 }
 
-async function readDump(repo: Repository, entry: FileEntry): Promise<string[]> {
-	return splitLines(fromUtf8(await repo.readWholeFile(entry)));
+/**
+ * Reads a dump through once and checks it against its size and SHA-256, keeping only what a
+ * restore needs before its first row: the tables, their row counts and the unique indexes. It holds
+ * one chunk at a time, so a dump of any size can be shown, checked and restored.
+ */
+async function planDump(repo: Repository, entry: FileEntry): Promise<RestorePlan> {
+	try {
+		return await planRestore(readDumpLines(repo.readCheckedFile(entry)));
+	} catch (error) {
+		// A dump that stops reading as one may be damaged instead: say so when it is.
+		if (error instanceof DumpError) await repo.checkFile(entry);
+		throw error;
+	}
+}
+
+/**
+ * A planned dump's restore statements, from a second read of it, one chunk at a time. Each chunk
+ * is checked against its id again, and the whole file was checked by `planDump`.
+ */
+function dumpStatements(
+	repo: Repository,
+	entry: FileEntry,
+	plan: RestorePlan,
+): AsyncGenerator<string> {
+	return restoreSqlStream(readDumpLines(repo.readFile(entry)), plan);
 }
 
 /** Runs `work` on one of a snapshot's databases; a failure in an object's says which object. */
@@ -123,10 +146,10 @@ async function onDump<T>(dump: Dump, work: () => Promise<T>): Promise<T> {
  * Loads a dump into an open, empty SQLite database in one transaction, which is rolled back when
  * anything fails, including a dump that turns out to be incomplete at its end.
  */
-function load(db: DatabaseSync, lines: string[]): void {
+async function load(db: DatabaseSync, statements: AsyncIterable<string>): Promise<void> {
 	db.exec("BEGIN");
 	try {
-		for (const statement of restoreSql(lines)) {
+		for await (const statement of statements) {
 			try {
 				db.exec(statement);
 			} catch (error) {
@@ -140,7 +163,13 @@ function load(db: DatabaseSync, lines: string[]): void {
 		} catch {
 			// A failed COMMIT may have ended the transaction already.
 		}
-		if (error instanceof RestoreError || error instanceof DumpError) throw error;
+		if (
+			error instanceof RestoreError ||
+			error instanceof DumpError ||
+			error instanceof RepositoryError
+		) {
+			throw error;
+		}
 		throw new RestoreError(`The database didn't load: ${sqliteReason(error)}`);
 	}
 }
@@ -219,7 +248,7 @@ export async function showSnapshot(
 		...infoOf(manifest),
 		objects: many ? dumpsOf(manifest).map((dump) => dump.object ?? "") : null,
 		object: shown?.object ?? null,
-		database: shown ? summarizeDump(await readDump(repo, shown.entry)) : null,
+		database: shown ? (await planDump(repo, shown.entry)).summary : null,
 	};
 }
 
@@ -254,9 +283,9 @@ export async function checkSnapshot(repo: Repository, name: string): Promise<Che
 		if (dumps.length > 0 || ofObjects(manifest)) Object.assign(result, { tables: 0, rows: 0 });
 		for (const dump of dumps) {
 			const summary = await onDump(dump, async () => {
-				const lines = await readDump(repo, dump.entry);
+				const plan = await planDump(repo, dump.entry);
 				bytes += dump.entry.size;
-				return countLoaded(lines);
+				return countLoaded(plan, dumpStatements(repo, dump.entry, plan));
 			});
 			result.tables = (result.tables ?? 0) + summary.tables.length;
 			result.rows = (result.rows ?? 0) + summary.rows;
@@ -269,11 +298,14 @@ export async function checkSnapshot(repo: Repository, name: string): Promise<Che
 }
 
 /** Loads a dump into a database in memory and counts every table's rows against it. */
-async function countLoaded(lines: string[]): Promise<DumpSummary> {
-	const summary = summarizeDump(lines);
+async function countLoaded(
+	plan: RestorePlan,
+	statements: AsyncIterable<string>,
+): Promise<DumpSummary> {
+	const summary = plan.summary;
 	const db = await openSqlite(":memory:");
 	try {
-		load(db, lines);
+		await load(db, statements);
 		for (const table of summary.tables) {
 			if (table.virtual) continue;
 			const found = db.prepare(`SELECT count(*) AS n FROM ${ident(table.name)}`).get() as {
@@ -355,9 +387,9 @@ export async function restoreSnapshot(
 		for (const [index, dump] of dumps.entries()) {
 			const target = targets[index] ?? "";
 			const summary = await onDump(dump, async () => {
-				const lines = await readDump(repo, dump.entry);
-				await writeDatabase(target, way, lines);
-				return summarizeDump(lines);
+				const plan = await planDump(repo, dump.entry);
+				await writeDatabase(target, way, dumpStatements(repo, dump.entry, plan));
+				return plan.summary;
 			});
 			written.push(target);
 			databases.push({ object: dump.object, summary });
@@ -545,13 +577,13 @@ export async function restoreToBucket(
 async function writeDatabase(
 	target: string,
 	way: "sql" | "sqlite",
-	lines: string[],
+	statements: AsyncIterable<string>,
 ): Promise<void> {
 	if (way === "sql") {
 		await writeNew(target, async (file) => {
 			let size = 0;
 			let batch = "";
-			for (const statement of restoreSql(lines)) {
+			for await (const statement of statements) {
 				batch += `${statement}\n`;
 				if (batch.length >= 1 << 20) {
 					size += await writeAll(file, batch);
@@ -565,7 +597,7 @@ async function writeDatabase(
 	await writeNew(target, null, async (path) => {
 		const db = await openSqlite(path);
 		try {
-			load(db, lines);
+			await load(db, statements);
 		} finally {
 			db.close();
 		}

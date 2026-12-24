@@ -13,10 +13,10 @@
   <a href="https://github.com/gateweavehq/backup/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/gateweavehq/backup/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
-Gateweave Backup is a Cloudflare Worker that backs up D1 databases, Durable Objects' SQLite and R2
-buckets every night into an R2 bucket, sealed before it leaves, kept under a retention policy and
-restored on a schedule to prove it works. A restore needs only the key, the bucket's objects and
-one file for Node.js: no Gateweave service, and no Worker.
+Gateweave Backup is a Cloudflare Worker that backs up D1 databases, Durable Objects' SQLite, R2
+buckets and KV namespaces every night into an R2 bucket, sealed before it leaves, kept under a
+retention policy and restored on a schedule to prove it works. A restore needs only the key, the
+bucket's objects and one file for Node.js: no Gateweave service, and no Worker.
 
 It is part of [Gateweave](https://gateweave.com), the family of open-source business tools that
 run on Cloudflare, next to [Gateweave Track](https://github.com/gateweavehq/track),
@@ -37,6 +37,7 @@ theirs.
 | A D1 database            | Through a D1 binding, in one transaction                                                                              | An exact dump: tables, rows, indexes, triggers, views, full-text indexes |
 | An app's Durable Objects | Through a service binding to the app's `Backup` entrypoint, which the app writes: [the guide](docs/app-entrypoint.md) | A dump of each object's SQLite, under the object's name                  |
 | An R2 bucket             | Through an R2 binding, reading only the objects that are new or replaced                                              | Every object's bytes, with its HTTP and custom metadata                  |
+| A KV namespace           | Through a KV binding, reading every key each night                                                                    | Every key's bytes, with its expiration and metadata                      |
 
 Around that:
 
@@ -158,7 +159,6 @@ names. Track, Agents and Mail each have one.
 
 ## What it does not do yet
 
-- **KV.** No KV source exists.
 - **A copy outside Cloudflare, unless you set one up.** The code is there and tested: with
   `COPY_TO` naming an S3-compatible bucket at another provider, each run sends that bucket the
   sealed objects it lacks and prunes it by the same retention
@@ -170,10 +170,12 @@ names. Track, Agents and Mail each have one.
 - **A Deploy to Cloudflare button, or a release.** It is deployed with Wrangler from a checkout
   of `main`.
 - **Restores into a live app.** A Durable Object's dump comes back as a file; loading it into an
-  object is the app's to offer. A database goes into a new D1 database.
+  object is the app's to offer. A database goes into a new D1 database, and a KV namespace's keys
+  come back as files, with no write-back into KV.
 - **Very large sources in one run.** A bucket's first backup takes a Workflow step per 100 objects
-  or 256 MB, a restore test of a dump of some 240 MB ran out of memory, and an app's objects are
-  listed in one step. [docs/deploy.md](docs/deploy.md#what-it-cant-do-yet) has the numbers.
+  or 256 MB, a restore test streams the dump but still runs within a Durable Object's limits, and
+  an app's objects are listed in one step.
+  [docs/deploy.md](docs/deploy.md#what-it-cant-do-yet) has the numbers.
 
 ## Project structure
 

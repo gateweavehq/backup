@@ -295,7 +295,7 @@ but there. Your own configuration goes at the top level, and you can delete `env
 
 ## What it can't do yet
 
-- D1, an app's Durable Objects, R2 buckets and KV namespaces.
+- Sources other than D1 databases, an app's Durable Objects, R2 buckets and KV namespaces.
 - A bucket's backup takes a Workflow step per 1,000 objects listed and per 100 objects or 256 MB
   read, so the first backup of a bucket of hundreds of thousands of objects takes too many steps
   for one run. Later runs read only what is new.

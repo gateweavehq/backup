@@ -133,6 +133,29 @@
 					"binding": "MAIL_DB",
 					"database_name": "gateweave-mail-eu",
 					"database_id": "c0c5468c-f84b-45b8-a804-6412544febef"
+				},
+				// SEC-113: the paying sites' databases, read, never written. Their ids are the ones each
+				// site's own Worker binds: the flower shop's core Worker, the tour sites' and c3.lt's APIs.
+				// Their file stores are not sources, and nor are the card sites, until measured.
+				{
+					"binding": "KUSADASI_DB",
+					"database_name": "soukari-kusadasicicek-tr",
+					"database_id": "ed55ff5f-7c4b-4bfb-91ec-659ce71dada2"
+				},
+				{
+					"binding": "BESTPHUKET_DB",
+					"database_name": "bestphuketguide-prod-db",
+					"database_id": "6e128499-4b2e-4ec7-8296-47272a4ecb6c"
+				},
+				{
+					"binding": "EVERSMILE_DB",
+					"database_name": "eversmiletours-prod-db",
+					"database_id": "2adf928e-2bd7-415b-8fe6-be089d898bfc"
+				},
+				{
+					"binding": "C3LT_DB",
+					"database_name": "c3lt-db",
+					"database_id": "ff49179d-2ddb-4cf2-a55e-ffdcb9726c19"
 				}
 			],
 			"r2_buckets": [
@@ -185,7 +208,13 @@
 					{ "name": "agents-workspaces", "kind": "do", "binding": "AGENTS_APP" },
 					{ "name": "mail-objects", "kind": "do", "binding": "MAIL_APP" },
 					{ "name": "track-files", "kind": "r2", "binding": "TRACK_FILES" },
-					{ "name": "mail-raw", "kind": "r2", "binding": "MAIL_RAW" }
+					{ "name": "mail-raw", "kind": "r2", "binding": "MAIL_RAW" },
+					// SEC-113: the flower shop (Soukari), the two tour sites and c3.lt, with the rest at 03:17
+					// UTC (06:17 in Turkey, 10:17 in Thailand). A small database is read in one call.
+					{ "name": "kusadasicicek", "kind": "d1", "binding": "KUSADASI_DB" },
+					{ "name": "bestphuketguide", "kind": "d1", "binding": "BESTPHUKET_DB" },
+					{ "name": "eversmiletours", "kind": "d1", "binding": "EVERSMILE_DB" },
+					{ "name": "c3lt", "kind": "d1", "binding": "C3LT_DB" }
 				],
 				"RETENTION": "1l 7d 3w",
 				"RESTORE_TEST_DAYS": "30",

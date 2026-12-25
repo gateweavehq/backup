@@ -26,8 +26,11 @@ folder, `bun run wrangler …` runs the Wrangler version pinned in `bun.lock`.
   newly locked versions when you review a pull request.
 - Only the packages in `trustedDependencies` (esbuild and workerd) may run install scripts.
 - `scripts/install-policy.test.mjs` checks these rules, and that `bun.lock` keeps the fields that
-  choose the right Linux binary. If that test fails after an automatic update, start from `main`,
-  apply the change to `package.json` alone and run `bun install --lockfile-only`.
+  choose the right Linux binary. Dependabot's updates drop those fields. When that test fails on
+  one, start a branch from the latest `main` and run `bun run repair:lock <number>` with the pull
+  request's number. It takes over the changes to `package.json` files, makes the lock again from
+  `main`'s, and stops at a version or hash that neither the pull request nor `main` has. Open the
+  result as a pull request of its own and close Dependabot's.
 
 `bun run audit:dependencies` reads what the npm registry reports for `bun.lock`. A critical finding
 always fails. So does a high one: Bun's report leaves out the paths that an exception in

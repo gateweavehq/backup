@@ -345,6 +345,54 @@ describe("a dump read from its chunks", () => {
 	});
 });
 
+describe("a table with many columns", () => {
+	/** How deep a statement's `||` go, as SQLite counts them: a plain chain is one level a step. */
+	function depth(sql: string): number {
+		const levels = [0];
+		let deepest = 0;
+		for (const [token] of sql.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\|\||[()]/g)) {
+			if (token === "(") levels.push(0);
+			else if (token === "||") levels.push((levels.pop() ?? 0) + 1);
+			else if (token === ")") {
+				const inner = levels.pop() ?? 0;
+				levels.push(Math.max(levels.pop() ?? 0, inner + 1));
+			}
+			deepest = Math.max(deepest, levels.at(-1) ?? 0);
+		}
+		return deepest;
+	}
+
+	// D1 refuses an expression deeper than 100, and lets a table have 100 columns.
+	it("stays far from D1's limit on an expression's depth, whole and in pages", async () => {
+		const db = new DatabaseSync(":memory:");
+		const cols = Array.from({ length: 100 }, (_, i) => `c${i}`);
+		db.exec(`CREATE TABLE wide (${cols.join(", ")})`);
+		const insert = db.prepare(`INSERT INTO wide VALUES (${cols.map(() => "?").join(", ")})`);
+		for (let row = 0; row < 3; row++) insert.run(...cols.map((c) => `${c} of ${row}, it's`));
+		for (const pageChars of [undefined, 500]) {
+			let deepest = 0;
+			const dump = await dumpSqlite(
+				{
+					readTogether(statements) {
+						deepest = Math.max(deepest, ...statements.map(depth));
+						return reader(db).readTogether(statements);
+					},
+				},
+				{ pageChars },
+			);
+			expect(deepest).toBeGreaterThan(0);
+			expect(deepest).toBeLessThan(40);
+			expect(contents(restore(dump.lines), ["wide"])).toEqual(contents(db, ["wide"]));
+		}
+	});
+
+	it("counts a plain chain as the depth D1 refuses", () => {
+		expect(depth(Array.from({ length: 58 }, () => "quote(a)").join(" || ',' || "))).toBeGreaterThan(
+			100,
+		);
+	});
+});
+
 describe("a dump read a page at a time", () => {
 	/** A reader that keeps each call's statements, and may change the database after one. */
 	function counting(db: DatabaseSync, after?: (call: number) => void) {
@@ -382,6 +430,40 @@ describe("a dump read a page at a time", () => {
 		expect(restore(paged.lines).prepare("SELECT count(*) AS n FROM issue").get()).toEqual({
 			n: 42,
 		});
+	});
+
+	it("keeps a page to its size when the long rows lie side by side", async () => {
+		const db = sample();
+		const issue = db.prepare("INSERT INTO issue (title, body) VALUES (?, ?)");
+		for (let i = 0; i < 300; i++) issue.run("short", "x");
+		for (let i = 0; i < 6; i++) issue.run("long", "y".repeat(900));
+		issue.run("longer than a page", "z".repeat(3000));
+		issue.run("last", "x");
+		const whole = await dumpSqlite(reader(db));
+		const pages: { rows: number; chars: number }[] = [];
+		const paged = await dumpSqlite(
+			{
+				async readTogether(statements) {
+					const all = await reader(db).readTogether(statements);
+					for (const [i, sql] of statements.entries()) {
+						if (!sql.startsWith("SELECT quote(rowid) AS r")) continue;
+						const rows = all[i] ?? [];
+						pages.push({
+							rows: rows.length,
+							chars: rows.reduce((n, row) => n + String(row.v).length, 0),
+						});
+					}
+					return all;
+				},
+			},
+			{ pageChars: 2000 },
+		);
+		expect(paged.lines).toEqual(whole.lines);
+		expect(pages.length).toBeGreaterThan(5);
+		for (const page of pages) expect(page.rows === 1 || page.chars <= 2000).toBe(true);
+		expect(pages.filter((page) => page.chars > 2000)).toEqual([
+			expect.objectContaining({ rows: 1 }),
+		]);
 	});
 
 	it("reads a small database in one call, as before", async () => {

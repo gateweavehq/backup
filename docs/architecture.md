@@ -60,7 +60,9 @@ the same account.
   can't hold them: a Durable Object answers at most 32 MiB over RPC, and D1 refused a 66 MB batch
   ("exceeded the maximum response size limit of 50 MB", whether it held one statement or four).
   So the dump reads small tables together and large ones a page at a time by rowid, about 12
-  million characters a call, and writes each page out before it reads the next. Every call also
+  million characters a call, and writes each page out before it reads the next. The query adds up the
+  rows' lengths and stops there, so long rows that lie side by side don't make a page longer; a row
+  that is longer alone comes alone. Every call also
   reads `total_changes()`, which any write on the database's connection moves and a read doesn't,
   in D1 and in a Durable Object alike (checked on Cloudflare). A dump whose calls don't all agree
   starts over, up to three tries. The last one goes on regardless and says, in its head line, that

@@ -23,7 +23,7 @@ entrypoint is asked.
 
 ## Commands
 
-Requirements: Node.js 24 (see `.node-version`; 22.13+ works) and Bun 1.5. Bun installs packages and
+Requirements: Node.js 26 (see `.node-version`; 22.13+ works) and Bun 1.5. Bun installs packages and
 runs scripts, and the scripts run on Node: see [docs/bun.md](docs/bun.md). Always write `bun run`,
 since `bun build` and `bun test` are commands of Bun's own.
 

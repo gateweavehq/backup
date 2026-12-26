@@ -15,7 +15,7 @@ Say in the issue that you're taking one.
 
 ## Setup
 
-You need Node.js 24 (see `.node-version`; 22.13 or later works) and Bun 1.5. Nothing else: the
+You need Node.js 26 (see `.node-version`; 22.13 or later works) and Bun 1.5. Nothing else: the
 tests run the Worker in workerd on your machine, with local stand-ins for D1, R2, Durable Objects
 and Workflows, and need no Cloudflare account.
 

@@ -77,7 +77,7 @@ from that page alone.
   Worker's configuration asks for the five minutes of CPU a step may have on Paid. R2 is
   subscribed to separately in the dashboard and has a free allowance.
 - **The app's Workers in the same account.** Sources are bindings, not API tokens.
-- **Node.js 24** (22.13 or later works) and **Bun 1.5**, for Wrangler and the restore CLI.
+- **Node.js 26** (22.13 or later works) and **Bun 1.5**, for Wrangler and the restore CLI.
   Bun installs the packages and starts the scripts, which run on Node.
 
 ## Quick start

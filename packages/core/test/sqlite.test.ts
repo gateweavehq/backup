@@ -369,7 +369,7 @@ describe("a table with many columns", () => {
 		db.exec(`CREATE TABLE wide (${cols.join(", ")})`);
 		const insert = db.prepare(`INSERT INTO wide VALUES (${cols.map(() => "?").join(", ")})`);
 		for (let row = 0; row < 3; row++) insert.run(...cols.map((c) => `${c} of ${row}, it's`));
-		for (const pageChars of [undefined, 500]) {
+		for (const pageBytes of [undefined, 500]) {
 			let deepest = 0;
 			const dump = await dumpSqlite(
 				{
@@ -378,7 +378,7 @@ describe("a table with many columns", () => {
 						return reader(db).readTogether(statements);
 					},
 				},
-				{ pageChars },
+				{ pageBytes },
 			);
 			expect(deepest).toBeGreaterThan(0);
 			expect(deepest).toBeLessThan(40);
@@ -419,7 +419,7 @@ describe("a dump read a page at a time", () => {
 	it("has the lines one read has, in calls of about a page", async () => {
 		const whole = await dumpSqlite(reader(larger()));
 		const { read, calls } = counting(larger());
-		const paged = await dumpSqlite(read, { pageChars: 200 });
+		const paged = await dumpSqlite(read, { pageBytes: 200 });
 		expect(paged.lines).toEqual(whole.lines);
 		expect(paged.stats).toEqual({ ...whole.stats, consistent: true });
 		const pages = calls.filter((statements) => statements.some((sql) => sql.includes("LIMIT")));
@@ -440,7 +440,7 @@ describe("a dump read a page at a time", () => {
 		issue.run("longer than a page", "z".repeat(3000));
 		issue.run("last", "x");
 		const whole = await dumpSqlite(reader(db));
-		const pages: { rows: number; chars: number }[] = [];
+		const pages: { rows: number; bytes: number }[] = [];
 		const paged = await dumpSqlite(
 			{
 				async readTogether(statements) {
@@ -450,25 +450,56 @@ describe("a dump read a page at a time", () => {
 						const rows = all[i] ?? [];
 						pages.push({
 							rows: rows.length,
-							chars: rows.reduce((n, row) => n + String(row.v).length, 0),
+							bytes: rows.reduce((n, row) => n + Buffer.byteLength(String(row.v)), 0),
 						});
 					}
 					return all;
 				},
 			},
-			{ pageChars: 2000 },
+			{ pageBytes: 2000 },
 		);
 		expect(paged.lines).toEqual(whole.lines);
 		expect(pages.length).toBeGreaterThan(5);
-		for (const page of pages) expect(page.rows === 1 || page.chars <= 2000).toBe(true);
-		expect(pages.filter((page) => page.chars > 2000)).toEqual([
+		for (const page of pages) expect(page.rows === 1 || page.bytes <= 2000).toBe(true);
+		expect(pages.filter((page) => page.bytes > 2000)).toEqual([
 			expect.objectContaining({ rows: 1 }),
 		]);
 	});
 
+	// Over RPC a string with any character past Latin-1 takes two bytes for each UTF-16 unit, and
+	// an emoji is two units. A page must keep to twice its size on the way, whatever it holds.
+	it.each([
+		["plain letters", "y"],
+		["Turkish letters", "ğ"],
+		["Thai letters", "ก"],
+		["emoji", "🙂"],
+		["one emoji among plain letters", "🙂yyyyyyyyyyyyyyyyyyy"],
+	])("keeps an answer to twice a page's size with %s", async (_, text) => {
+		const db = sample();
+		const issue = db.prepare("INSERT INTO issue (title, body) VALUES (?, ?)");
+		for (let i = 0; i < 60; i++) issue.run("t", text.repeat(Math.ceil(100 / text.length)));
+		const whole = await dumpSqlite(reader(db));
+		let largest = 0;
+		const paged = await dumpSqlite(
+			{
+				async readTogether(statements) {
+					const all = await reader(db).readTogether(statements);
+					// The rows' own text: the plan before them holds only names and SQL.
+					const units = all.flat().reduce((n, row) => n + String(row.v ?? "").length, 0);
+					largest = Math.max(largest, units * 2);
+					return all;
+				},
+			},
+			{ pageBytes: 2000 },
+		);
+		expect(paged.lines).toEqual(whole.lines);
+		expect(largest).toBeGreaterThan(0);
+		expect(largest).toBeLessThanOrEqual(2 * 2000);
+	});
+
 	it("reads a small database in one call, as before", async () => {
 		const { read, calls } = counting(sample());
-		const dump = await dumpSqlite(read, { pageChars: 1_000_000 });
+		const dump = await dumpSqlite(read, { pageBytes: 1_000_000 });
 		expect(dump.lines).toEqual((await dumpSqlite(reader(sample()))).lines);
 		// The plan's two, the sizes, then every row at once.
 		expect(calls).toHaveLength(4);
@@ -480,7 +511,7 @@ describe("a dump read a page at a time", () => {
 			if (call === 5)
 				db.prepare("INSERT INTO issue (title, body) VALUES ('late', 'a page late')").run();
 		});
-		const dump = await dumpSqlite(read, { pageChars: 200 });
+		const dump = await dumpSqlite(read, { pageBytes: 200 });
 		expect(dump.lines.filter((text) => text.includes("a page late"))).toHaveLength(1);
 		// The first try stopped at its next call, and the second read everything again.
 		expect(
@@ -496,7 +527,7 @@ describe("a dump read a page at a time", () => {
 		const { read } = counting(db, () => {
 			db.prepare("INSERT INTO event (what) VALUES (?)").run(`busy ${n++}`);
 		});
-		const dump = await dumpSqlite(read, { pageChars: 200 });
+		const dump = await dumpSqlite(read, { pageBytes: 200 });
 		expect(dump.stats.consistent).toBe(false);
 		expect(JSON.parse(dump.lines[0] ?? "")).toMatchObject({ k: "head", consistent: false });
 		// Still a whole dump: it restores, with the rows each page saw.
@@ -507,7 +538,7 @@ describe("a dump read a page at a time", () => {
 		const db = sample();
 		const odd = db.prepare(`INSERT INTO "odd ""name""" VALUES (?, ?)`);
 		for (let i = 0; i < 30; i++) odd.run(`key ${i}`, "a value that takes some room");
-		await expect(dumpSqlite(reader(db), { pageChars: 200 })).rejects.toThrow(
+		await expect(dumpSqlite(reader(db), { pageBytes: 200 })).rejects.toThrow(
 			new DumpError(
 				'odd "name" is too large to read at once, and has no rowid to read it a page at a time.',
 			),

@@ -177,11 +177,13 @@ async function plan(reader: SqlReader): Promise<{ plan: Plan; schema: string }> 
 }
 
 /**
- * The most a dump reads in one call, in characters of its rows' SQL literals. A Durable Object's
- * answer over RPC may be 32 MiB at most and a D1 batch's 50 MB, and a character past Latin-1 can
- * take two bytes on the way. A database with more is read a page at a time.
+ * The most a dump reads in one call, in UTF-8 bytes of its rows' SQL literals. A Durable Object's
+ * answer over RPC may be 32 MiB at most and a D1 batch's 50 MB. A string goes there as UTF-16 when
+ * it holds any character past Latin-1, which at most doubles its bytes, so whatever the rows hold
+ * comes to 24 MB or less. Characters wouldn't bound it: an emoji is one, and four bytes. A database
+ * with more is read a page at a time.
  */
-export const PAGE_CHARS = 12_000_000;
+export const PAGE_BYTES = 12_000_000;
 
 /** How many rows the database's connection has changed: the same before and after a quiet read. */
 const CHANGES = "SELECT total_changes() AS t";
@@ -196,8 +198,8 @@ export interface DumpOptions {
 	 * Durable Objects do. The default.
 	 */
 	consistent?: boolean;
-	/** The most one call reads, in characters: PAGE_CHARS unless a test wants pages sooner. */
-	pageChars?: number;
+	/** The most one call reads, in bytes: PAGE_BYTES unless a test wants pages sooner. */
+	pageBytes?: number;
 }
 
 /** A table whose rows a dump reads, as `rowsQuery` and `pageQuery` read it. */
@@ -254,27 +256,27 @@ function rowsQuery(t: Readable): string {
 	return `SELECT ${valuesOf(t)} AS v FROM ${ident(t.name)}${t.order ? " ORDER BY rowid" : ""}`;
 }
 
-/** How many rows a table has, and how many characters they come to. */
+/** How many rows a table has, and how many bytes they come to. */
 function sizeQuery(t: Readable): string {
-	return `SELECT count(*) AS n, coalesce(sum(length(${valuesOf(t)})), 0) AS c FROM ${ident(t.name)}`;
+	return `SELECT count(*) AS n, coalesce(sum(octet_length(${valuesOf(t)})), 0) AS c FROM ${ident(t.name)}`;
 }
 
 /**
  * A table's next rows after the rowid `after`, each with its rowid: up to `limit` of them, and no
- * more than come to `pageChars`, or one row when it alone is longer. The rows' lengths are added up
+ * more than come to `pageBytes`, or one row when it alone is longer. The rows' lengths are added up
  * first, because `limit` comes from the average and long rows may lie side by side.
  */
 function pageQuery(
 	t: Readable,
 	after: string | undefined,
 	limit: number,
-	pageChars: number,
+	pageBytes: number,
 ): string {
 	const values = valuesOf(t);
 	const next = after === undefined ? "" : ` WHERE rowid > ${after}`;
-	const lengths = `SELECT rowid AS i, length(${values}) AS c FROM ${ident(t.name)}${next} ORDER BY rowid LIMIT ${limit}`;
+	const lengths = `SELECT rowid AS i, octet_length(${values}) AS c FROM ${ident(t.name)}${next} ORDER BY rowid LIMIT ${limit}`;
 	const sums = `SELECT i, sum(c) OVER (ORDER BY i) AS total, min(i) OVER () AS first FROM (${lengths})`;
-	const last = `SELECT max(i) FROM (${sums}) WHERE total <= ${pageChars} OR i = first`;
+	const last = `SELECT max(i) FROM (${sums}) WHERE total <= ${pageBytes} OR i = first`;
 	return `SELECT quote(rowid) AS r, ${values} AS v FROM ${ident(t.name)}${next || " WHERE 1"} AND rowid <= (${last}) ORDER BY rowid`;
 }
 
@@ -334,8 +336,8 @@ export async function dumpSqlite(reader: SqlReader, options: DumpOptions = {}): 
  * database is never held whole: docs/format.md, "SQLite dumps". `write` may be called again, with
  * the dump from the start, when the database changed while it was read a page at a time.
  *
- * A database whose rows come to PAGE_CHARS or less is read in one call, at one moment. A larger one
- * is read in calls of about PAGE_CHARS: its small tables together, a large one a page at a time by
+ * A database whose rows come to PAGE_BYTES or less is read in one call, at one moment. A larger one
+ * is read in calls of about PAGE_BYTES: its small tables together, a large one a page at a time by
  * rowid. Every call also reads `total_changes()`, which any write moves, so a dump whose calls
  * don't all agree starts over. The last of its tries goes on regardless, and says it wasn't read
  * at one moment.
@@ -343,7 +345,7 @@ export async function dumpSqlite(reader: SqlReader, options: DumpOptions = {}): 
 export async function dumpSqliteTo<T>(
 	reader: SqlReader,
 	write: (lines: AsyncIterable<string>) => Promise<T>,
-	{ consistent = true, pageChars = PAGE_CHARS }: DumpOptions = {},
+	{ consistent = true, pageBytes = PAGE_BYTES }: DumpOptions = {},
 ): Promise<{ written: T; stats: DumpStats }> {
 	for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
 		const { plan: p, schema } = await plan(reader);
@@ -352,7 +354,7 @@ export async function dumpSqliteTo<T>(
 		if (JSON.stringify(asSchema(sized[0] ?? [])) !== schema) continue;
 		const sizes = readable.map((_, i) => ({
 			rows: Number(sized[i + 2]?.[0]?.n ?? 0),
-			chars: Number(sized[i + 2]?.[0]?.c ?? 0),
+			bytes: Number(sized[i + 2]?.[0]?.c ?? 0),
 		}));
 		const stats: DumpStats = {
 			tables: p.tables.length + p.virtuals.length,
@@ -361,7 +363,7 @@ export async function dumpSqliteTo<T>(
 			consistent,
 		};
 		let lines: AsyncGenerator<string>;
-		if (sizes.reduce((sum, size) => sum + size.chars, 0) <= pageChars) {
+		if (sizes.reduce((sum, size) => sum + size.bytes, 0) <= pageBytes) {
 			const results = await reader.readTogether([
 				SCHEMA,
 				...readable.map(rowsQuery),
@@ -371,7 +373,7 @@ export async function dumpSqliteTo<T>(
 			lines = wholeLines(p, readable, results, stats);
 		} else {
 			stats.consistent = consistent && attempt < ATTEMPTS;
-			const read = { reader, schema, changes: changesOf(sized[1]), pageChars };
+			const read = { reader, schema, changes: changesOf(sized[1]), pageBytes };
 			lines = pagedLines(p, readable, sizes, read, stats);
 		}
 		try {
@@ -408,21 +410,21 @@ async function* wholeLines(
 async function* pagedLines(
 	p: Plan,
 	readable: Readable[],
-	sizes: { rows: number; chars: number }[],
-	read: { reader: SqlReader; schema: string; changes: number; pageChars: number },
+	sizes: { rows: number; bytes: number }[],
+	read: { reader: SqlReader; schema: string; changes: number; pageBytes: number },
 	stats: DumpStats,
 ): AsyncGenerator<string> {
-	const { reader, pageChars } = read;
+	const { reader, pageBytes } = read;
 	const check = (rows: Row[] | undefined) => {
 		if (stats.consistent && changesOf(rows) !== read.changes) throw new Changed();
 	};
 	let group: Readable[] = [];
-	let groupChars = 0;
+	let groupBytes = 0;
 	async function* readGroup(): AsyncGenerator<string> {
 		if (group.length === 0) return;
 		const tables = group;
 		group = [];
-		groupChars = 0;
+		groupBytes = 0;
 		const results = await reader.readTogether([...tables.map(rowsQuery), CHANGES]);
 		check(results[tables.length]);
 		for (const [i, t] of tables.entries()) {
@@ -435,11 +437,11 @@ async function* pagedLines(
 
 	yield* headLines(p, stats.consistent);
 	for (const [i, t] of readable.entries()) {
-		const size = sizes[i] ?? { rows: 0, chars: 0 };
-		if (size.chars <= pageChars) {
-			if (groupChars + size.chars > pageChars || group.length >= STATEMENTS) yield* readGroup();
+		const size = sizes[i] ?? { rows: 0, bytes: 0 };
+		if (size.bytes <= pageBytes) {
+			if (groupBytes + size.bytes > pageBytes || group.length >= STATEMENTS) yield* readGroup();
 			group.push(t);
-			groupChars += size.chars;
+			groupBytes += size.bytes;
 			continue;
 		}
 		yield* readGroup();
@@ -448,12 +450,12 @@ async function* pagedLines(
 				`${t.name} is too large to read at once, and has no rowid to read it a page at a time.`,
 			);
 		}
-		// As many rows as come to pageChars on average; the query stops sooner when they are longer.
-		const limit = Math.max(1, Math.floor((pageChars * size.rows) / size.chars));
+		// As many rows as come to pageBytes on average; the query stops sooner when they are longer.
+		const limit = Math.max(1, Math.floor((pageBytes * size.rows) / size.bytes));
 		let after: string | undefined;
 		for (;;) {
 			const [page = [], counted] = await reader.readTogether([
-				pageQuery(t, after, limit, pageChars),
+				pageQuery(t, after, limit, pageBytes),
 				CHANGES,
 			]);
 			check(counted);

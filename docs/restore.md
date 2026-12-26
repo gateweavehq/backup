@@ -265,7 +265,7 @@ What this doesn't cover:
 - **Rate limits and the queue.** Mail leaves its rate limiter's objects out of what it lists:
   they hold counters that expire. Delivery events waiting in its queue are in no backup.
 - **A very large mailbox.** `message_reference` and `delivery` have no rowid, so a mailbox in which
-  one of them alone passes 12 million characters can't be read a page at a time, and the backup of
+  one of them alone passes 12 million bytes can't be read a page at a time, and the backup of
   `mail-objects` fails and says so ([deploy.md](deploy.md#what-it-cant-do-yet)).
 - **That a message opens.** Restore tests restore `mail` and each object's dump and count their
   rows, and read every object of `mail-raw` back against `bucket.json`. None of them has Mail's

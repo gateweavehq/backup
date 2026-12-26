@@ -54,15 +54,16 @@ the same account.
   every value comes back exactly. Virtual tables are handled: FTS5 indexes over another table are
   rebuilt, FTS5 tables that keep their own text are copied with their rowids, and contentless ones
   are reported as coming back empty.
-- **One moment, a page at a time when it must be.** A dump first asks how many characters each
+- **One moment, a page at a time when it must be.** A dump first asks how many bytes each
   table's rows come to. Up to 12 million, it reads them all in one call, which is one moment: a
   D1 batch is one transaction, and a Durable Object's reads are synchronous. Past that, one call
   can't hold them: a Durable Object answers at most 32 MiB over RPC, and D1 refused a 66 MB batch
   ("exceeded the maximum response size limit of 50 MB", whether it held one statement or four).
   So the dump reads small tables together and large ones a page at a time by rowid, about 12
-  million characters a call, and writes each page out before it reads the next. The query adds up the
+  million bytes a call, and writes each page out before it reads the next. The query adds up the
   rows' lengths and stops there, so long rows that lie side by side don't make a page longer; a row
-  that is longer alone comes alone. Every call also
+  that is longer alone comes alone. It counts bytes, not characters: a string goes over RPC as
+  UTF-16 when any character needs it, which at most doubles its bytes. Every call also
   reads `total_changes()`, which any write on the database's connection moves and a read doesn't,
   in D1 and in a Durable Object alike (checked on Cloudflare). A dump whose calls don't all agree
   starts over, up to three tries. The last one goes on regardless and says, in its head line, that

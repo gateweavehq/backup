@@ -1023,7 +1023,7 @@ describe("a database too large for one read", () => {
 			),
 		);
 		const whole = await dumpSqlite(d1Reader(env.SOURCE_DB));
-		const paged = await dumpSqlite(d1Reader(env.SOURCE_DB), { pageChars: 500 });
+		const paged = await dumpSqlite(d1Reader(env.SOURCE_DB), { pageBytes: 500 });
 		expect(paged.lines).toEqual(whole.lines);
 		expect(paged.stats).toEqual(whole.stats);
 
@@ -1031,7 +1031,7 @@ describe("a database too large for one read", () => {
 		await env.APP_SEED.add("big", [...NOTES, `INSERT INTO note VALUES ${notes.join(", ")}`]);
 		const app = (env as unknown as { APP: BackupService }).APP;
 		const object = await dumpSqlite(objectReader(app, "big"));
-		const pages = await dumpSqlite(objectReader(app, "big"), { pageChars: 300 });
+		const pages = await dumpSqlite(objectReader(app, "big"), { pageBytes: 300 });
 		expect(pages.lines).toEqual(object.lines);
 		expect(pages.stats).toEqual({ ...object.stats, consistent: true });
 		expect(object.stats.rows).toBe(40);
@@ -1083,7 +1083,7 @@ describe("the example app of docs/app-entrypoint.md", () => {
 		const bodies = Array.from({ length: 40 }, (_, i) => `it's note ${i}, ğüş 🙂 ${"x".repeat(i)}`);
 		await env.EXAMPLE_SEED.write("nb-dump", bodies);
 		const whole = await dumpSqlite(objectReader(example, "nb-dump"));
-		const paged = await dumpSqlite(objectReader(example, "nb-dump"), { pageChars: 300 });
+		const paged = await dumpSqlite(objectReader(example, "nb-dump"), { pageBytes: 300 });
 		expect(paged.lines).toEqual(whole.lines);
 		expect(whole.stats).toEqual({ tables: 1, rows: 40, empty: [], consistent: true });
 		await env.RESTORE_DB.batch(
@@ -1143,7 +1143,7 @@ describe("the example app of docs/app-entrypoint.md", () => {
 			},
 		};
 		await dumpSqlite(listening);
-		await dumpSqlite(listening, { pageChars: 200 });
+		await dumpSqlite(listening, { pageBytes: 200 });
 		expect(sent.length).toBeGreaterThan(8);
 		for (const statements of sent)
 			expect(refusal(statements), statements.join("\n")).toBeUndefined();
@@ -2454,7 +2454,7 @@ describe("alerts", () => {
 					},
 				},
 				write,
-				{ pageChars: 16 },
+				{ pageBytes: 16 },
 			),
 		);
 		const { binding, sent } = mailbox();

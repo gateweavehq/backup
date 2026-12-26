@@ -200,8 +200,8 @@ object. Don't `await` inside it.
 ### One moment a call, and how large objects are read
 
 A dump of a small object is a few calls, and its rows come in one. Backup first asks how many
-characters each table's rows come to, and when they come to more than 12 million it reads the
-small tables together and a large one a page at a time by rowid, about 12 million characters a
+bytes each table's rows come to, and when they come to more than 12 million it reads the
+small tables together and a large one a page at a time by rowid, about 12 million bytes a
 call ([architecture.md](architecture.md#core)). The app does nothing for this: paging is in the
 statements Backup sends. Three things follow for the app:
 
@@ -210,7 +210,7 @@ statements Backup sends. Three things follow for the app:
   third try is kept anyway and says it wasn't read at one moment. An object that is written to
   all night is backed up, but not at one moment.
 - **A large table needs a rowid.** A table made `WITHOUT ROWID` whose rows alone pass 12 million
-  characters can't be paged, and the backup of the whole source fails and says which table. Mail
+  bytes can't be paged, and the backup of the whole source fails and says which table. Mail
   has two such tables and says so in its restore notes.
 - **An object is one moment; the snapshot isn't.** Each object is read on its own, minutes apart
   from the next, and the app's D1 database is another source, read at another time. A restore can
@@ -218,14 +218,14 @@ statements Backup sends. Three things follow for the app:
 
 ### The limits
 
-| Limit                          | Where it comes from                                                                                                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 32 MiB an answer               | What a call over a service binding or to a Durable Object may return. Backup keeps a call's rows to about 12 million characters for it, which leaves room for characters that take more than one byte.               |
-| 1,000 statements a call        | The real guards' limit. Backup sends a statement per table, plus one or two, in a call, and at most 500 tables' rows in a call of a paged dump. So an object with more than 998 tables can't be backed up.           |
-| 100,000 characters a statement | SQLite's limit in a Durable Object. A dump's statements grow with a table's column count and their names' length, not with its rows.                                                                                 |
-| 30 seconds of CPU a call       | Cloudflare's default for a Durable Object's invocation; the app's own `limits.cpu_ms` raises it to 5 minutes. A call that reads 12 million characters is far inside it. While it runs, the object does nothing else. |
-| 30 minutes for 20 objects      | Backup dumps 20 objects in one Workflow step, which may take 30 minutes and is tried again three times. A step that fails dumps its 20 again.                                                                        |
-| 1 MiB for the whole list       | Backup lists every object in one Workflow step, and a step's result may be 1 MiB. With names of 36 characters that is some 25,000 objects. The step has a minute, and is tried again five times.                     |
+| Limit                          | Where it comes from                                                                                                                                                                                             |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 32 MiB an answer               | What a call over a service binding or to a Durable Object may return. Backup keeps a call's rows to about 12 million bytes for it, which at most double on the way when a character needs two or more.          |
+| 1,000 statements a call        | The real guards' limit. Backup sends a statement per table, plus one or two, in a call, and at most 500 tables' rows in a call of a paged dump. So an object with more than 998 tables can't be backed up.      |
+| 100,000 characters a statement | SQLite's limit in a Durable Object. A dump's statements grow with a table's column count and their names' length, not with its rows.                                                                            |
+| 30 seconds of CPU a call       | Cloudflare's default for a Durable Object's invocation; the app's own `limits.cpu_ms` raises it to 5 minutes. A call that reads 12 million bytes is far inside it. While it runs, the object does nothing else. |
+| 30 minutes for 20 objects      | Backup dumps 20 objects in one Workflow step, which may take 30 minutes and is tried again three times. A step that fails dumps its 20 again.                                                                   |
+| 1 MiB for the whole list       | Backup lists every object in one Workflow step, and a step's result may be 1 MiB. With names of 36 characters that is some 25,000 objects. The step has a minute, and is tried again five times.                |
 
 ### Names are file names
 

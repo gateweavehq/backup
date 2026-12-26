@@ -303,7 +303,7 @@ but there. Your own configuration goes at the top level, and you can delete `env
 - A bucket's backup takes a Workflow step per 1,000 objects listed and per 100 objects or 256 MB
   read, so the first backup of a bucket of hundreds of thousands of objects takes too many steps
   for one run. Later runs read only what is new.
-- A database whose rows come to more than 12 million characters is read a page at a time (see
+- A database whose rows come to more than 12 million bytes is read a page at a time (see
   [Core](architecture.md#core)). One that changes during each of three tries is kept anyway, and
   says it wasn't read at one moment. A table that large without a rowid (`WITHOUT ROWID`) can't be
   read a page at a time, and its backup fails.

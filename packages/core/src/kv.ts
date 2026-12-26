@@ -14,12 +14,7 @@ export async function kvFile(key: string): Promise<string> {
 
 /** A JSON value, as KV metadata holds one. */
 export type JsonValue =
-	| string
-	| number
-	| boolean
-	| null
-	| JsonValue[]
-	| { [key: string]: JsonValue };
+	string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 /** Checks that a value can be written as JSON, as KV metadata already must be. */
 export function jsonValue(value: unknown): JsonValue {

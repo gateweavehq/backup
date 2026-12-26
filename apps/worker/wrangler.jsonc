@@ -220,7 +220,7 @@
 				"RESTORE_TEST_DAYS": "30",
 				"JURISDICTION": "eu",
 				"ALERT_FROM": "Gateweave Backup <backup@gateweave.com>",
-				"TRACK_EVENTS_URL": "",
+				"TRACK_EVENTS_URL": "https://track.gateweave.com/api/events",
 				// The copy outside Cloudflare is a setting, and which provider holds this deployment's
 				// is its operator's to choose, not this file's.
 				"COPY_TO": "",

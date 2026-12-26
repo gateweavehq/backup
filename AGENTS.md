@@ -59,7 +59,7 @@ since `bun build` and `bun test` are commands of Bun's own.
 - Prefer `#private` fields, named exports and small modules.
 - Comments explain why, not what.
 - Dependencies are pinned to exact versions, shared ones in `workspaces.catalog` of the root
-  `package.json`, and a new version must be 14 days old ([docs/bun.md](docs/bun.md#changing-dependencies)).
+  `package.json`, and a new version must be 3 days old ([docs/bun.md](docs/bun.md#changing-dependencies)).
 
 ## Testing
 

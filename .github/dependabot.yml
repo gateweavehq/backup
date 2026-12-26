@@ -5,10 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Waits 14 days, the age the install requires of a package, so it proposes no version the
+    # Waits 3 days, the age the install requires of a package, so it proposes no version the
     # install would refuse. Security updates come at once.
     cooldown:
-      default-days: 14
+      default-days: 3
     commit-message:
       prefix: ci
     groups:
@@ -24,10 +24,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Waits 14 days, the age the install requires of a package, so it proposes no version the
+    # Waits 3 days, the age the install requires of a package, so it proposes no version the
     # install would refuse. Security updates come at once.
     cooldown:
-      default-days: 14
+      default-days: 3
     commit-message:
       prefix: chore
       include: scope

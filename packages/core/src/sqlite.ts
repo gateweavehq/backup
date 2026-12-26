@@ -230,11 +230,23 @@ function readables(p: Plan): Readable[] {
 	];
 }
 
+/**
+ * Values joined by commas, in brackets that halve the list again and again. SQLite counts a plain
+ * chain of `||` as one level a step, and D1 refuses an expression deeper than 100: about 50 columns.
+ */
+function joined(values: string[]): string {
+	if (values.length <= 2) return values.join(" || ',' || ");
+	const half = Math.ceil(values.length / 2);
+	return `(${joined(values.slice(0, half))}) || ',' || (${joined(values.slice(half))})`;
+}
+
 /** A table's row as SQL literals, joined by commas. */
 function valuesOf(t: Readable): string {
-	return [...(t.rowid ? ["rowid"] : []), ...t.cols]
-		.map((c) => (c === "rowid" ? "quote(rowid)" : `quote(${ident(c)})`))
-		.join(" || ',' || ");
+	return joined(
+		[...(t.rowid ? ["rowid"] : []), ...t.cols].map((c) =>
+			c === "rowid" ? "quote(rowid)" : `quote(${ident(c)})`,
+		),
+	);
 }
 
 /** One statement that reads all of a table's rows. */
@@ -247,10 +259,23 @@ function sizeQuery(t: Readable): string {
 	return `SELECT count(*) AS n, coalesce(sum(length(${valuesOf(t)})), 0) AS c FROM ${ident(t.name)}`;
 }
 
-/** Up to `limit` of a table's rows after the rowid `after`, each with its rowid. */
-function pageQuery(t: Readable, after: string | undefined, limit: number): string {
-	const where = after === undefined ? "" : ` WHERE rowid > ${after}`;
-	return `SELECT quote(rowid) AS r, ${valuesOf(t)} AS v FROM ${ident(t.name)}${where} ORDER BY rowid LIMIT ${limit}`;
+/**
+ * A table's next rows after the rowid `after`, each with its rowid: up to `limit` of them, and no
+ * more than come to `pageChars`, or one row when it alone is longer. The rows' lengths are added up
+ * first, because `limit` comes from the average and long rows may lie side by side.
+ */
+function pageQuery(
+	t: Readable,
+	after: string | undefined,
+	limit: number,
+	pageChars: number,
+): string {
+	const values = valuesOf(t);
+	const next = after === undefined ? "" : ` WHERE rowid > ${after}`;
+	const lengths = `SELECT rowid AS i, length(${values}) AS c FROM ${ident(t.name)}${next} ORDER BY rowid LIMIT ${limit}`;
+	const sums = `SELECT i, sum(c) OVER (ORDER BY i) AS total, min(i) OVER () AS first FROM (${lengths})`;
+	const last = `SELECT max(i) FROM (${sums}) WHERE total <= ${pageChars} OR i = first`;
+	return `SELECT quote(rowid) AS r, ${values} AS v FROM ${ident(t.name)}${next || " WHERE 1"} AND rowid <= (${last}) ORDER BY rowid`;
 }
 
 function rowidOf(value: unknown): string {
@@ -423,18 +448,22 @@ async function* pagedLines(
 				`${t.name} is too large to read at once, and has no rowid to read it a page at a time.`,
 			);
 		}
-		// As many rows as come to pageChars on average; a page of longer ones is longer.
+		// As many rows as come to pageChars on average; the query stops sooner when they are longer.
 		const limit = Math.max(1, Math.floor((pageChars * size.rows) / size.chars));
 		let after: string | undefined;
 		for (;;) {
-			const [page = [], counted] = await reader.readTogether([pageQuery(t, after, limit), CHANGES]);
+			const [page = [], counted] = await reader.readTogether([
+				pageQuery(t, after, limit, pageChars),
+				CHANGES,
+			]);
 			check(counted);
 			for (const row of page) {
 				stats.rows++;
 				after = rowidOf(row.r);
 				yield line({ k: "row", t: t.name, v: String(row.v) });
 			}
-			if (page.length < limit) break;
+			// A short page may only mean long rows, so the table ends where no row comes back.
+			if (page.length === 0) break;
 		}
 	}
 	yield* readGroup();

@@ -64,9 +64,9 @@ function install(cwd, registry, args = []) {
 	});
 }
 
-test("a new version is refused until it is 14 days old", async () => {
+test("a new version is refused until it is 3 days old", async () => {
 	const name = "backup-age-fixture";
-	const ages = { "1.0.0": 15, "1.0.1": 13 };
+	const ages = { "1.0.0": 4, "1.0.1": 2 };
 	const server = createServer((request, response) => {
 		if (request.url !== `/${name}`) return response.writeHead(404).end();
 		const versions = {};
@@ -97,7 +97,7 @@ test("a new version is refused until it is 14 days old", async () => {
 	try {
 		await resolve("1.0.0");
 		await assert.rejects(resolve("1.0.1"), (error) =>
-			error.stderr.includes("minimum-release-age: 1209600"),
+			error.stderr.includes("minimum-release-age: 259200"),
 		);
 	} finally {
 		server.close();

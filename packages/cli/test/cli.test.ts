@@ -546,6 +546,35 @@ describe("the key", () => {
 	});
 });
 
+describe("a folder that holds no repository", () => {
+	const neverAsk = async (): Promise<string> => {
+		throw new Error("the key was asked for");
+	};
+
+	it("names a folder that does not exist, before asking for the key", async () => {
+		const missing = join(temp, "not-here");
+		const ran = await cli(["snapshots", missing], { env: {}, ask: neverAsk });
+		expect(ran.code).toBe(2);
+		expect(ran.err).toContain(missing);
+		expect(ran.err).toContain("config.json");
+	});
+
+	it("names a folder that exists but has no config.json", async () => {
+		const empty = join(temp, "empty");
+		mkdirSync(empty);
+		const ran = await cli(["snapshots", empty], { env: {}, ask: neverAsk });
+		expect(ran.code).toBe(2);
+		expect(ran.err).toContain(empty);
+		expect(ran.err).toContain("config.json");
+	});
+
+	it("still opens the right folder as before", async () => {
+		const ran = await cli(["snapshots", repoDir], { ask: neverAsk });
+		expect(ran.code).toBe(0);
+		expect(ran.out).toContain(first);
+	});
+});
+
 describe("an S3-compatible bucket", () => {
 	let server: Server;
 	let endpoint: string;

@@ -13,7 +13,7 @@ import {
 	showSnapshot,
 } from "./commands";
 import { readMasterKey, UsageError } from "./key";
-import { openStore, openTarget } from "./stores";
+import { FolderStore, openStore, openTarget } from "./stores";
 
 export const HELP = `gateweave-backup: read and restore Gateweave Backup repositories, with nothing but the key.
 
@@ -156,6 +156,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
 					...(values["to-region"] !== undefined ? { region: values["to-region"] } : {}),
 				})
 			: undefined;
+		if (store instanceof FolderStore && !(await store.has("config.json"))) {
+			throw new UsageError(
+				`The folder ${location} holds no config.json. Use the folder containing config.json, snapshots/ and data/.`,
+			);
+		}
 		const key = await readMasterKey({
 			env: io.env,
 			...(values["key-file"] !== undefined ? { keyFile: values["key-file"] } : {}),

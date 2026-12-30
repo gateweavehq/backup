@@ -516,6 +516,48 @@ describe("a snapshot of an app's Durable Objects", () => {
 	});
 });
 
+describe("options a command ignores", () => {
+	const neverAsk = async (): Promise<string> => {
+		throw new Error("the key was asked for");
+	};
+
+	it("refuses --all outside check, before asking for the key", async () => {
+		for (const command of ["snapshots", "show", "restore"]) {
+			const args =
+				command === "restore"
+					? [command, repoDir, "--all", "--to", join(temp, "out")]
+					: [command, repoDir, "--all"];
+			const ran = await cli(args, { env: {}, ask: neverAsk });
+			expect(ran.code).toBe(2);
+			expect(ran.err).toContain("--all is for check.");
+		}
+	});
+
+	it("refuses --json on restore, before asking for the key", async () => {
+		const ran = await cli(["restore", repoDir, "--json", "--to", join(temp, "out")], {
+			env: {},
+			ask: neverAsk,
+		});
+		expect(ran.code).toBe(2);
+		expect(ran.err).toContain("--json is for snapshots, show and check.");
+	});
+
+	it("refuses --endpoint and --region with a folder repository, before asking for the key", async () => {
+		for (const flag of ["--endpoint", "--region"]) {
+			const ran = await cli(["snapshots", repoDir, flag, "x"], { env: {}, ask: neverAsk });
+			expect(ran.code).toBe(2);
+			expect(ran.err).toContain("--endpoint and --region are for an s3:// repository.");
+		}
+	});
+
+	it("still takes the options where they belong", async () => {
+		const all = await cli(["check", repoDir, "--all"]);
+		expect(all.code).toBe(0);
+		const json = await cli(["snapshots", repoDir, "--json"]);
+		expect(json.code).toBe(0);
+	});
+});
+
 describe("the key", () => {
 	it("comes from a file, and never shows up in what the CLI prints", async () => {
 		const file = join(temp, "key.txt");

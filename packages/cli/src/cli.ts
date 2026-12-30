@@ -130,6 +130,18 @@ export async function run(argv: string[], io: Io): Promise<number> {
 		if (!intoBucket && (values["to-endpoint"] !== undefined || values["to-region"] !== undefined)) {
 			throw new UsageError("--to-endpoint and --to-region are for restore --to s3://.");
 		}
+		if (values.all && command !== "check") {
+			throw new UsageError("--all is for check.");
+		}
+		if (values.json && command === "restore") {
+			throw new UsageError("--json is for snapshots, show and check.");
+		}
+		if (
+			(values.endpoint !== undefined || values.region !== undefined) &&
+			!location.startsWith("s3://")
+		) {
+			throw new UsageError("--endpoint and --region are for an s3:// repository.");
+		}
 		const store = openStore(location, {
 			env: io.env,
 			...(values.endpoint !== undefined ? { endpoint: values.endpoint } : {}),

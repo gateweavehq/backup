@@ -306,5 +306,17 @@ export function bytes(n: number): string {
 		value /= 1000;
 		unit++;
 	}
-	return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+	for (;;) {
+		let text = value.toFixed(value < 10 ? 1 : 0);
+		// Rounding can push a value onto a boundary the exact value never reached:
+		// one decimal showing two digits reads as a whole number ("10", not "10.0"),
+		if (Number(text) >= 10 && value < 10) text = value.toFixed(0);
+		// and a thousand of one unit belongs in the next.
+		if (Number(text) >= 1000 && unit < units.length - 1) {
+			value /= 1000;
+			unit++;
+			continue;
+		}
+		return `${text} ${units[unit]}`;
+	}
 }

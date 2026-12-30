@@ -38,7 +38,7 @@ import {
 	writeKvIndex,
 } from "@gateweave/backup-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { HELP, type Io, run } from "../src/cli";
+import { bytes, HELP, type Io, run } from "../src/cli";
 import { FolderStore, StoreError } from "../src/stores";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1121,5 +1121,37 @@ describe("the bundle", () => {
 		});
 		expect(ran.status).toBe(0);
 		expect(ran.stdout).toContain(first);
+	});
+});
+
+describe("bytes", () => {
+	it("prints bytes below a thousand as they are", () => {
+		expect(bytes(0)).toBe("0 B");
+		expect(bytes(999)).toBe("999 B");
+	});
+
+	it("shows one decimal below ten of a unit", () => {
+		expect(bytes(1000)).toBe("1.0 kB");
+		expect(bytes(1500)).toBe("1.5 kB");
+		expect(bytes(9499)).toBe("9.5 kB");
+	});
+
+	it("rounds onto a whole number without keeping the decimal", () => {
+		expect(bytes(9_999)).toBe("10 kB");
+		expect(bytes(10_000)).toBe("10 kB");
+	});
+
+	it("rolls a rounded thousand over into the next unit", () => {
+		expect(bytes(999_999)).toBe("1.0 MB");
+		expect(bytes(999_999_999)).toBe("1.0 GB");
+	});
+
+	it("keeps exact hundreds in their own unit", () => {
+		expect(bytes(999_499)).toBe("999 kB");
+	});
+
+	it("stays in TB above the largest unit", () => {
+		expect(bytes(1_000_000_000_000)).toBe("1.0 TB");
+		expect(bytes(9_999_000_000_000)).toBe("10 TB");
 	});
 });

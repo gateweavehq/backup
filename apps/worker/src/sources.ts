@@ -75,7 +75,8 @@ export function parseSources(value: unknown): Source[] {
 		names.add(name);
 		const known = KINDS.find((k) => k === kind);
 		if (!known) {
-			throw new ConfigError(`Source ${name} is of a kind this version can't back up yet.`);
+			// A capital letter reads as a feature the version lacks when the typo is the whole story.
+			throw new ConfigError(`Source ${name} has kind "${kind}"; the kinds are d1, do, r2 and kv.`);
 		}
 		if (typeof binding !== "string" || !BINDING.test(binding)) {
 			throw new ConfigError(`Source ${name} needs the name of its ${BINDINGS[known]}.`);

@@ -105,8 +105,20 @@ export async function run(argv: string[], io: Io): Promise<number> {
 		if (extra.length > 0 || (command === "snapshots" && snapshot !== undefined)) {
 			throw new UsageError(`${command} takes no more arguments than that.`);
 		}
-		if (command === "check" && values.all && snapshot !== undefined) {
+		if (values.all && command !== "check") {
+			throw new UsageError("--all is for check.");
+		}
+		if (values.all && snapshot !== undefined) {
 			throw new UsageError("check takes a snapshot or --all, not both.");
+		}
+		if (values.json && command === "restore") {
+			throw new UsageError("--json is for snapshots, show and check.");
+		}
+		if (
+			!location.startsWith("s3://") &&
+			(values.endpoint !== undefined || values.region !== undefined)
+		) {
+			throw new UsageError("--endpoint and --region are for an s3:// repository.");
 		}
 		if (values.object !== undefined && command !== "show" && command !== "restore") {
 			throw new UsageError("--object is for show and restore.");

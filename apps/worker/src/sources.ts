@@ -49,6 +49,8 @@ export class ConfigError extends Error {
 /** Short and plain: a source's name is its repository's folder in the bucket. */
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const BINDING = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// This error reaches the catalog and alerts. Show only a short, plain kind.
+const KIND_LABEL = /^[A-Za-z][A-Za-z0-9_-]{0,15}$/;
 
 /** Reads `SOURCES`, a list of what to back up, given as JSON or as text holding JSON. */
 export function parseSources(value: unknown): Source[] {
@@ -75,7 +77,12 @@ export function parseSources(value: unknown): Source[] {
 		names.add(name);
 		const known = KINDS.find((k) => k === kind);
 		if (!known) {
-			throw new ConfigError(`Source ${name} is of a kind this version can't back up yet.`);
+			const problem =
+				typeof kind === "string" && KIND_LABEL.test(kind)
+					? `has unknown kind "${kind}"`
+					: "needs a valid kind";
+			const choices = `${KINDS.slice(0, -1).join(", ")} or ${KINDS.at(-1)}`;
+			throw new ConfigError(`Source ${name} ${problem}. Use ${choices}.`);
 		}
 		if (typeof binding !== "string" || !BINDING.test(binding)) {
 			throw new ConfigError(`Source ${name} needs the name of its ${BINDINGS[known]}.`);

@@ -37,7 +37,7 @@ import {
 	writeBucketIndex,
 	writeKvIndex,
 } from "@gateweave/backup-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HELP, type Io, run } from "../src/cli";
 import { FolderStore, StoreError } from "../src/stores";
 
@@ -516,7 +516,47 @@ describe("a snapshot of an app's Durable Objects", () => {
 	});
 });
 
+describe("command options", () => {
+	const all = "--all is for check.";
+	const bucket = "--endpoint and --region are for an s3:// repository.";
+	it.each([
+		["snapshots", "--all", all],
+		["show", "--all", all],
+		["restore", "--all", all],
+		["restore", "--json", "--json is for snapshots, show and check."],
+		["snapshots", "--endpoint=https://bucket.invalid", bucket],
+		["check", "--region=eu", bucket],
+		["show", "--endpoint=", bucket],
+		["restore", "--region=", bucket],
+	])("refuses %s with %s before asking for the key", async (command, option, reason) => {
+		const to = join(temp, "invalid-restore");
+		const args = [command, repoDir, option];
+		if (command === "restore") args.push("--to", to);
+		const ask = vi.fn(async () => {
+			throw new Error("Unexpected key request");
+		});
+		const ran = await cli(args, { env: {}, ask });
+		expect(ask).not.toHaveBeenCalled();
+		expect(ran.code).toBe(2);
+		expect(ran.err.split("\n")[0]).toBe(`gateweave-backup: ${reason}`);
+		expect(ran.out).toBe("");
+		expect(existsSync(to)).toBe(false);
+	});
+});
+
 describe("the key", () => {
+	it.each(["missing", "parent"])("names the %s folder before asking for the key", async (kind) => {
+		const folder = kind === "missing" ? join(temp, "missing repo") : temp;
+		const ask = vi.fn(async () => {
+			throw new Error("Unexpected key request");
+		});
+		const ran = await cli(["snapshots", folder], { env: {}, ask });
+		expect(ask).not.toHaveBeenCalled();
+		expect(ran.code).toBe(2);
+		expect(ran.err).toContain(`The folder ${folder} holds no config.json.`);
+		expect(ran.out).toBe("");
+	});
+
 	it("comes from a file, and never shows up in what the CLI prints", async () => {
 		const file = join(temp, "key.txt");
 		writeFileSync(file, `${KEY}\n`);
@@ -640,6 +680,21 @@ describe("an S3-compatible bucket", () => {
 		AWS_SECRET_ACCESS_KEY: "test-secret",
 	});
 
+	it("asks for the key before reading the bucket", async () => {
+		const before = authorizations.length;
+		let requestsAtPrompt: number | undefined;
+		const ran = await cli(["snapshots", "s3://vault/track"], {
+			env: { ...env(), GATEWEAVE_BACKUP_KEY: undefined },
+			ask: async () => {
+				requestsAtPrompt = authorizations.length;
+				return KEY;
+			},
+		});
+		expect(requestsAtPrompt).toBe(before);
+		expect(ran.code).toBe(0);
+		expect(ran.out).toContain(second);
+	});
+
 	it("restores from a folder of the bucket, with signed reads only", async () => {
 		const to = join(temp, "from-s3");
 		const ran = await cli(["restore", "s3://vault/track", "--to", to, "--as", "sqlite"], {
@@ -664,6 +719,16 @@ describe("an S3-compatible bucket", () => {
 		const ran = await cli(["show", `s3://vault/${ODD}`], { env: env() });
 		expect(ran.err).toBe("");
 		expect(ran.out).toContain(second);
+	});
+
+	it("checks all snapshots as JSON with the supplied endpoint and region", async () => {
+		const ran = await cli(
+			["check", "s3://vault/track", "--all", "--json", "--endpoint", endpoint, "--region", "auto"],
+			{ env: { ...env(), AWS_ENDPOINT_URL: undefined, AWS_REGION: "eu" } },
+		);
+		expect(ran.err).toBe("");
+		expect(ran.code).toBe(0);
+		expect(JSON.parse(ran.out)).toMatchObject([{ ok: true }, { ok: true }]);
 	});
 
 	it("tries again when the bucket is busy", async () => {

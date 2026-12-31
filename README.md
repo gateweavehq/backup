@@ -2,10 +2,10 @@
   <img src=".github/logo.svg" width="96" height="96" alt="">
 </p>
 
-<h1 align="center">Gateweave Backup</h1>
+<h1 align="center">Back up Cloudflare D1, Durable Objects, R2 and KV, encrypted</h1>
 
 <p align="center">
-  <strong>Scheduled, encrypted backups of what your app keeps on Cloudflare, with restores that are tested.</strong><br>
+  <strong>Scheduled encrypted backups of D1, Durable Objects, R2 and KV in your account, with tested restores, long retention and a copy outside Cloudflare.</strong><br>
   Open source, in your own account, under a key only you hold.
 </p>
 
@@ -13,10 +13,15 @@
   <a href="https://github.com/gateweavehq/backup/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/gateweavehq/backup/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
 </p>
 
-Gateweave Backup is a Cloudflare Worker that backs up D1 databases, Durable Objects' SQLite, R2
-buckets and KV namespaces every night into an R2 bucket, sealed before it leaves, kept under a
-retention policy and restored on a schedule to prove it works. A restore needs only the key, the
-bucket's objects and one file for Node.js: no Gateweave service, and no Worker.
+Cloudflare's own Time Travel restores a D1 database to any minute of the last 7 or 30 days — and
+nothing else: no Durable Objects, no R2, no KV, nothing older, nothing outside your account. Gateweave
+Backup is a Worker in your own account that backs up all four every night into an R2 bucket, sealed
+before it leaves with a key only you hold.
+
+Backups are kept under a retention policy you choose, not a plan's fixed window, and a scheduled
+restore test proves each snapshot loads. A copy can go to S3-compatible storage outside Cloudflare,
+and a restore needs only the key, the bucket's objects and one file for Node.js: no Gateweave service,
+and no Worker.
 
 It is part of [Gateweave](https://gateweave.com), the family of open-source business tools that
 run on Cloudflare, next to [Gateweave Track](https://github.com/gateweavehq/track),

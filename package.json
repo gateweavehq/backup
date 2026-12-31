@@ -27,7 +27,8 @@
 		"test": "bun run --workspaces --if-present test && node --test scripts/check-dependency-audit.test.mjs scripts/dependabot-policy.test.mjs scripts/install-policy.test.mjs scripts/repair-lock.test.mjs scripts/test-files.test.mjs",
 		"check": "biome check",
 		"format": "biome check --write",
-		"verify": "bun run check && bun run typecheck && bun run test",
+		"lint": "bun run --cwd apps/worker typegen && oxlint --type-aware --deny-warnings",
+		"verify": "bun run check && bun run lint && bun run typecheck && bun run test",
 		"keygen": "node scripts/keygen.mjs",
 		"build": "bun run --workspaces --if-present build",
 		"audit:dependencies": "node scripts/check-dependency-audit.mjs",
@@ -43,6 +44,8 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.12",
+		"oxlint": "1.100.0",
+		"oxlint-tsgolint": "7.1.2000",
 		"typescript": "catalog:"
 	}
 }

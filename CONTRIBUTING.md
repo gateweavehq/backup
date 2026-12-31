@@ -21,7 +21,7 @@ and Workflows, and need no Cloudflare account.
 
 ```sh
 bun install
-bun run verify      # Biome check, typecheck and every test: what CI runs
+bun run verify      # Biome check, Oxlint, typecheck and every test: what CI runs
 ```
 
 See the [README](README.md) for what Backup does, [docs/architecture.md](docs/architecture.md)

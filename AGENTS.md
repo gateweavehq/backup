@@ -31,6 +31,7 @@ since `bun build` and `bun test` are commands of Bun's own.
 | ------------------- | ------------------------------------------------------ |
 | `bun install`       | Install dependencies                                   |
 | `bun run check`     | Biome lint and format (`bun run format` fixes most)    |
+| `bun run lint`      | Oxlint with types: promises nobody waits for           |
 | `bun run typecheck` | Type-check every package                               |
 | `bun run test`      | Run every test suite                                   |
 | `bun run verify`    | Everything CI runs                                     |

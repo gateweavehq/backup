@@ -604,6 +604,7 @@ describe("an S3-compatible bucket", () => {
 		for (const folder of [ODD, "flaky"]) {
 			for (const [key, value] of store.objects) objects.set(`${folder}/${key}`, value);
 		}
+		// oxlint-disable-next-line typescript/no-misused-promises -- a throw here fails the run as an unhandled rejection
 		server = createServer(async (request, response) => {
 			methods.add(request.method ?? "");
 			authorizations.push(request.headers.authorization ?? "");
@@ -845,6 +846,7 @@ describe("restoring a snapshot of a bucket", () => {
 
 	beforeAll(async () => {
 		repo = await bucketRepository(BUCKET);
+		// oxlint-disable-next-line typescript/no-misused-promises -- a throw here fails the run as an unhandled rejection
 		server = createServer(async (request, response) => {
 			const answer = (status: number, code?: string) => {
 				response.statusCode = status;

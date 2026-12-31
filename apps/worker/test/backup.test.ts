@@ -1976,6 +1976,7 @@ describe("restore tests", () => {
 		// Irregular text, so the chunks' cuts don't fall in the same place in every row. The letters
 		// come from a small generator with a seed of its own: a formula of the row and the column
 		// repeats every few letters, and then every cut can fall at the same place in the pattern.
+		// oxlint-disable-next-line typescript/no-misused-spread -- whole code points are what is wanted
 		const letters = [..."ğüşıöç aeß🙂"];
 		let seed = 20261118;
 		const next = () => {

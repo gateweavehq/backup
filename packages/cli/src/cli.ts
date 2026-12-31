@@ -13,7 +13,7 @@ import {
 	showSnapshot,
 } from "./commands";
 import { readMasterKey, UsageError } from "./key";
-import { openStore, openTarget } from "./stores";
+import { FolderStore, openStore, openTarget } from "./stores";
 
 export const HELP = `gateweave-backup: read and restore Gateweave Backup repositories, with nothing but the key.
 
@@ -105,8 +105,20 @@ export async function run(argv: string[], io: Io): Promise<number> {
 		if (extra.length > 0 || (command === "snapshots" && snapshot !== undefined)) {
 			throw new UsageError(`${command} takes no more arguments than that.`);
 		}
-		if (command === "check" && values.all && snapshot !== undefined) {
+		if (values.all && command !== "check") {
+			throw new UsageError("--all is for check.");
+		}
+		if (values.all && snapshot !== undefined) {
 			throw new UsageError("check takes a snapshot or --all, not both.");
+		}
+		if (values.json && command === "restore") {
+			throw new UsageError("--json is for snapshots, show and check.");
+		}
+		if (
+			!location.startsWith("s3://") &&
+			(values.endpoint !== undefined || values.region !== undefined)
+		) {
+			throw new UsageError("--endpoint and --region are for an s3:// repository.");
 		}
 		if (values.object !== undefined && command !== "show" && command !== "restore") {
 			throw new UsageError("--object is for show and restore.");
@@ -144,6 +156,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
 					...(values["to-region"] !== undefined ? { region: values["to-region"] } : {}),
 				})
 			: undefined;
+		if (store instanceof FolderStore && !(await store.has("config.json"))) {
+			throw new UsageError(
+				`The folder ${location} holds no config.json. Use the folder containing config.json, snapshots/ and data/.`,
+			);
+		}
 		const key = await readMasterKey({
 			env: io.env,
 			...(values["key-file"] !== undefined ? { keyFile: values["key-file"] } : {}),

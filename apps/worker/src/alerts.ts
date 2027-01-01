@@ -62,7 +62,7 @@ const SEND_LEASE_MS = 60_000;
 /** Well inside the claim, so a webhook that never answers doesn't outlive it. */
 const SEND_TIMEOUT_MS = 10_000;
 
-const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
+const ADDRESS = /^[^\s@<>,;"]+@(?:[^\s@<>,;".]+\.)+[^\s@<>,;".]+$/;
 
 /** A sender written as `Name <address>` or as a bare address. */
 function parseSender(value: string): string | EmailAddress {

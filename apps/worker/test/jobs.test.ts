@@ -13,9 +13,17 @@ const SECRET = btoa("a webhook secret for tests only.");
 
 beforeEach(async () => {
 	await env.CATALOG.batch(
-		["run", "snapshot", "lock", "restore_test", "alert", "copy", "track_signal", "job_run"].map(
-			(table) => env.CATALOG.prepare(`DELETE FROM ${table}`),
-		),
+		[
+			"run",
+			"snapshot",
+			"lock",
+			"restore_test",
+			"alert",
+			"copy",
+			"track_signal",
+			"job_run",
+			"first_seen",
+		].map((table) => env.CATALOG.prepare(`DELETE FROM ${table}`)),
 	);
 });
 
@@ -25,6 +33,13 @@ async function ran(source: string, ago: number, status: "running" | "ok" | "fail
 		"INSERT INTO run (id, instance, source, started_at, status) VALUES (?1, ?1, ?2, ?3, ?4)",
 	)
 		.bind(`${source}-${at}`, source, at, status)
+		.run();
+}
+
+/** As if the source or job had first been seen this long ago. */
+async function seen(name: string, ago: number) {
+	await env.CATALOG.prepare("INSERT INTO first_seen (name, at) VALUES (?1, ?2)")
+		.bind(name, Date.now() - ago)
 		.run();
 }
 
@@ -235,6 +250,7 @@ describe("GET /health/jobs", () => {
 	it("says late and failed, naming jobs and no source", async () => {
 		await ran("app", 30 * HOUR, "ok");
 		await tested("app", "failed", 6 * HOUR);
+		await seen("job:morning-check", 30 * HOUR);
 		const late = await jobsHealth(only("app"), Date.now());
 		expect(late.status).toBe(503);
 		expect(late.headers.get("cache-control")).toBe("public, max-age=60");
@@ -251,7 +267,58 @@ describe("GET /health/jobs", () => {
 
 	it("says the morning check failed when an alert didn't go", async () => {
 		const settings = { ...only("app"), ALERT_TO: "owner@example.com" } as unknown as Env;
+		await ran("app", 30 * HOUR, "ok");
 		await expect(checkBackups(settings, Date.now())).rejects.toThrow("Alerts weren't sent");
+		expect((await answer(settings)).states["morning-check"]).toBe("failed");
+	});
+
+	it("is ok on a new install, before anything had its first turn", async () => {
+		expect(await answer(only("app"))).toEqual({
+			status: 200,
+			ok: true,
+			states: { "nightly-backup": "ok", "morning-check": "ok", "restore-test": "ok" },
+		});
+		expect(await lateAlert(only("app"), Date.now())).toBeUndefined();
+	});
+
+	it("doesn't call a source late when it was only just added", async () => {
+		await ran("app", 6 * HOUR, "ok");
+		expect((await answer(only("app", "new"))).states["nightly-backup"]).toBe("ok");
+		expect(await lateAlert(only("app", "new"), Date.now())).toBeUndefined();
+	});
+
+	it("calls a source late when its first turn has passed without a run", async () => {
+		await seen("source:app", 27 * HOUR);
+		expect((await answer(only("app"))).states["nightly-backup"]).toBe("late");
+		expect((await lateAlert(only("app"), Date.now()))?.text).toContain("Never ran");
+	});
+
+	it("says the morning check is late after a day without one", async () => {
+		await env.CATALOG.prepare(
+			"INSERT INTO job_run (name, ran_at, ok) VALUES ('morning-check', ?1, 1)",
+		)
+			.bind(Date.now() - 26 * HOUR)
+			.run();
+		expect((await answer(only("app"))).states["morning-check"]).toBe("late");
+	});
+
+	it("keeps trying an alert that never went, however old, and says so", async () => {
+		const settings = { ...only("app"), ALERT_TO: "owner@example.com" } as unknown as Env;
+		await recordAlert(
+			env.CATALOG,
+			{ key: "run:old", subject: "s", text: "t" },
+			Date.now() - 4 * 24 * HOUR,
+		);
+		await expect(checkBackups(settings, Date.now())).rejects.toThrow("run:old");
+		expect((await answer(settings)).states["morning-check"]).toBe("failed");
+	});
+
+	it("says the morning check failed when Track's settings are wrong", async () => {
+		const settings = {
+			...only("app"),
+			TRACK_EVENTS_URL: "https://track.example/api/events",
+		} as unknown as Env;
+		await checkBackups(settings, Date.now());
 		expect((await answer(settings)).states["morning-check"]).toBe("failed");
 	});
 

@@ -13,6 +13,7 @@ import {
 	DUMP_FILE,
 	dumpSqliteTo,
 	type FileEntry,
+	holdsSomething,
 	jsonValue,
 	KV_INDEX,
 	type KvEntry,
@@ -102,6 +103,8 @@ export interface SourceResult {
 	snapshot?: string;
 	/** The SQLite dump fell back to a paged read whose point-in-time consistency was unverified. */
 	consistencyWarning?: { kind: "d1" } | { kind: "do"; affectedObjects: number };
+	/** What else to look at, though it didn't fail: a source much smaller than before, and the like. */
+	warnings?: string[];
 	/** How the restore test of the new snapshot went, when there was one. */
 	test?: "passed" | "failed";
 	error?: string;
@@ -114,6 +117,7 @@ export interface SourceResult {
 
 interface BackupRecord extends SnapshotRecord {
 	consistencyWarning?: SourceResult["consistencyWarning"];
+	warnings?: string[];
 	/** What couldn't be backed up, by name: the snapshot is partial. */
 	missing?: string[];
 }
@@ -267,7 +271,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				: []),
 		];
 		const asked = event.payload?.alert === true;
-		if (problems.length > 0 || asked || results.some((r) => r.consistencyWarning)) {
+		const warned = results.some((r) => r.consistencyWarning || r.warnings);
+		if (problems.length > 0 || asked || warned) {
 			await this.#alert(() => runAlert(event.instanceId, results, asked, new Date()), step);
 		}
 		// Said in the run's steps and its log, every run, so a deploy without alerts is seen early.
@@ -338,10 +343,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		);
 		let snapshot: string | undefined;
 		let consistencyWarning: SourceResult["consistencyWarning"];
+		let warnings: string[] | undefined;
 		let test: RestoreTestResult | undefined;
 		let copy: CopyResult | undefined;
 		const outcome = () => ({
 			...(consistencyWarning && { consistencyWarning }),
+			...(warnings && { warnings }),
 			...(test && { test: test.passed ? ("passed" as const) : ("failed" as const) }),
 			...(test?.error && { testError: test.error }),
 			...(copy && { copy: copy.ok ? ("ok" as const) : ("failed" as const) }),
@@ -367,6 +374,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 							: await this.#snapshotNamespace(source, instance, step, id);
 			snapshot = record.name;
 			consistencyWarning = record.consistencyWarning;
+			warnings = record.warnings;
 			await step.do(`${name}: record`, QUICK, () => recordSnapshot(db, id, record));
 			const made = record.name;
 			// A partial snapshot prunes nothing. A failed prune still leaves the snapshot to test.
@@ -605,6 +613,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					...(missing.length > 0 ? { missing } : {}),
 				};
 				const entries = parts.map((part) => part.entry);
+				const warnings = await compareWithLast(repo, { kind: "do", name }, meta);
 				const manifest = await repo.commit({ kind: "do", name }, entries, meta);
 				return {
 					source: name,
@@ -619,6 +628,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					...(inconsistent.length > 0 && {
 						consistencyWarning: { kind: "do", affectedObjects: inconsistent.length },
 					}),
+					...(warnings.length > 0 && { warnings }),
 					...(missing.length > 0 && { missing }),
 				};
 			}),
@@ -670,6 +680,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	): Promise<BackupRecord> {
 		const name = source.name;
 		const listed: ListedObject[] = [];
+		let unopened: string | undefined;
 		let from: ListFrom | undefined = {};
 		for (let page = 1; from; page++) {
 			const start: ListFrom = from;
@@ -679,6 +690,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				this.#underLock(name, instance, () => this.#listBucket(source, start)),
 			);
 			listed.push(...found.objects);
+			unopened ??= found.unopened;
 			from = found.next;
 		}
 		const batches: string[][] = [];
@@ -748,6 +760,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					reused: kept.length,
 					...(missing.length > 0 ? { missing } : {}),
 				};
+				const warnings = [
+					...(unopened
+						? [`The snapshot before, ${unopened}, didn't open, so every object was read again.`]
+						: []),
+					...(await compareWithLast(repo, { kind: "r2", name }, meta)),
+				];
 				const manifest = await repo.commit({ kind: "r2", name }, files, meta);
 				return {
 					source: name,
@@ -759,6 +777,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					size: files.reduce((sum, file) => sum + file.size, 0),
 					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
 					empty: [],
+					...(warnings.length > 0 && { warnings }),
 					...(missing.length > 0 && { missing }),
 				};
 			}),
@@ -773,9 +792,10 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	async #listBucket(
 		source: R2Source,
 		from: ListFrom,
-	): Promise<{ objects: ListedObject[]; next?: ListFrom }> {
+	): Promise<{ objects: ListedObject[]; next?: ListFrom; unopened?: string }> {
 		const bucket = this.#bucket(source);
-		const known = await this.#lastObjects(source);
+		const { known, unopened } = await this.#lastObjects(source);
+		const said = unopened === undefined ? {} : { unopened };
 		const page = await bucket.list({
 			limit: LIST_OBJECTS,
 			include: ["httpMetadata", "customMetadata"],
@@ -796,29 +816,33 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			const cost = JSON.stringify(item).length;
 			const previous = objects.at(-1);
 			if (previous && bytes + cost > LIST_BYTES) {
-				return { objects, next: { after: previous.object.key } };
+				return { objects, next: { after: previous.object.key }, ...said };
 			}
 			objects.push(item);
 			bytes += cost;
 		}
-		return page.truncated ? { objects, next: { cursor: page.cursor } } : { objects };
+		return page.truncated
+			? { objects, next: { cursor: page.cursor }, ...said }
+			: { objects, ...said };
 	}
 
 	/**
 	 * What the newest snapshot holds, by key. Empty when there is none, and when it doesn't open:
-	 * then every object is read again, and the snapshot this run makes doesn't lean on it.
+	 * then every object is read again, and the snapshot this run makes doesn't lean on it. The name of
+	 * one that didn't open comes back too, for the run to say so.
 	 */
-	async #lastObjects(
-		source: R2Source,
-	): Promise<Map<string, { object: BucketObject; entry: FileEntry }>> {
+	async #lastObjects(source: R2Source): Promise<{
+		known: Map<string, { object: BucketObject; entry: FileEntry }>;
+		unopened?: string;
+	}> {
 		const known = new Map<string, { object: BucketObject; entry: FileEntry }>();
 		const repo = await this.#repository(source);
 		const newest = (await repo.snapshots()).at(-1);
-		if (newest === undefined) return known;
+		if (newest === undefined) return { known };
 		try {
 			const manifest = await repo.manifest(newest);
 			const index = manifest.files.find((file) => file.path === BUCKET_INDEX);
-			if (manifest.source.kind !== "r2" || !index) return known;
+			if (manifest.source.kind !== "r2" || !index) return { known };
 			const files = new Map(manifest.files.map((file) => [file.path, file]));
 			for (const object of readBucketIndex(await repo.readWholeFile(index))) {
 				const entry = files.get(bucketFile(object.key));
@@ -832,8 +856,9 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				error instanceof SyntaxError;
 			if (!unreadable) throw error;
 			known.clear();
+			return { known, unopened: newest };
 		}
-		return known;
+		return { known };
 	}
 
 	/** Reads some of the bucket's objects into the repository, each in its own file. */
@@ -939,6 +964,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					read: entries.length,
 					...(missing.length > 0 ? { missing } : {}),
 				};
+				const warnings = await compareWithLast(repo, { kind: "kv", name }, meta);
 				const manifest = await repo.commit({ kind: "kv", name }, files, meta);
 				return {
 					source: name,
@@ -950,6 +976,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					size: files.reduce((sum, file) => sum + file.size, 0),
 					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
 					empty: [],
+					...(warnings.length > 0 && { warnings }),
 					...(missing.length > 0 && { missing }),
 				};
 			}),
@@ -1044,6 +1071,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			empty: dump.stats.empty,
 			...(dump.stats.consistent ? {} : { consistent: false }),
 		};
+		const warnings = await compareWithLast(repo, { kind: "d1", name: source.name }, meta);
 		const manifest = await repo.commit({ kind: "d1", name: source.name }, [entry], meta);
 		return {
 			source: source.name,
@@ -1055,19 +1083,24 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			newBytes: stats.newBytes,
 			empty: dump.stats.empty,
 			...(!dump.stats.consistent && { consistencyWarning: { kind: "d1" } }),
+			...(warnings.length > 0 && { warnings }),
 		};
 	}
 
 	/**
 	 * Lets go of the snapshots the policy no longer keeps, then of the chunks only they used. The
-	 * snapshot this run made always stays, whatever a clock that went back says about its age.
+	 * snapshot this run made always stays, whatever a clock that went back says about its age, and
+	 * so does the newest one that holds something.
 	 */
 	async #prune(source: Source, made: string): Promise<Pruned> {
 		const policy = setting(() => parseRetention(this.env.RETENTION));
 		const repo = await this.#repository(source);
 		const names = await repo.snapshots();
 		const partial = await repo.partialSnapshots(names);
-		const forget = retainApart(names, partial, policy).forget.filter((name) => name !== made);
+		const holding = await repo.lastHolding(names, partial);
+		const forget = retainApart(names, partial, policy).forget.filter(
+			(name) => name !== made && name !== holding,
+		);
 		let heldSnapshots = 0;
 		for (const name of forget) {
 			// A locked bucket keeps a manifest until its retention period ends; the next run tries again.
@@ -1102,6 +1135,43 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			throw error;
 		}
 	}
+}
+
+/** A source holding less than this part of what it held is said to have shrunk. */
+const SHRUNK_PART = 0.1;
+/** Below this many, a few rows or objects fewer says nothing. */
+const SHRUNK_FROM = 10;
+
+/**
+ * Called before a snapshot is committed. One with nothing in it, where an earlier one held
+ * something, is refused: it would pass for a backup, and become the newest. A source that was
+ * always empty is fine. Answers with a warning when the source is much smaller than it was.
+ */
+async function compareWithLast(
+	repo: Repository,
+	source: { kind: string; name: string },
+	meta: Record<string, unknown>,
+): Promise<string[]> {
+	const { manifest: last, unopened } = await repo.newestHolding(await repo.snapshots());
+	if (!holdsSomething({ source, meta })) {
+		if (!last && !unopened) return [];
+		const what =
+			source.kind === "d1" || (source.kind === "do" && meta.objects !== 0) ? "tables" : "objects";
+		const before = last ? `${last.name} held some` : "an earlier one didn't open";
+		throw new NonRetryableError(
+			`There were no ${what} to back up, where ${before}, so no snapshot was made.`,
+		);
+	}
+	if (!last) return [];
+	const counted =
+		source.kind === "d1" ? ["rows"] : source.kind === "do" ? ["objects", "rows"] : ["objects"];
+	return counted.flatMap((unit) => {
+		const was = last.meta[unit];
+		const is = meta[unit];
+		if (typeof was !== "number" || typeof is !== "number") return [];
+		if (was < SHRUNK_FROM || is >= was * SHRUNK_PART) return [];
+		return [`It holds ${is} ${unit}, where ${last.name} held ${was}.`];
+	});
 }
 
 /**

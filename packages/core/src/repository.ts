@@ -56,6 +56,17 @@ export interface WriteStats {
 	newBytes: number;
 }
 
+/**
+ * Whether a snapshot holds anything: a database some table, a set of objects some object with a
+ * table, a bucket or namespace some object. A count its `meta` doesn't give is taken to be some.
+ */
+export function holdsSomething({ source, meta }: Pick<Manifest, "source" | "meta">): boolean {
+	const none = (count: unknown) => count === 0;
+	if (source.kind === "d1") return !none(meta.tables);
+	if (source.kind === "do") return !none(meta.objects) && !none(meta.tables);
+	return !none(meta.objects);
+}
+
 /** What a prune found and did. */
 export interface PruneStats {
 	snapshots: number;
@@ -66,6 +77,13 @@ export interface PruneStats {
 
 export class RepositoryError extends Error {
 	override name = "RepositoryError";
+}
+
+/** A manifest that is there and doesn't open, as opposed to a store that doesn't answer. */
+function isUnreadable(error: unknown): boolean {
+	return (
+		error instanceof RepositoryError || error instanceof SealError || error instanceof SyntaxError
+	);
 }
 
 function chunkKey(id: string): string {
@@ -289,14 +307,38 @@ export class Repository {
 				const { missing } = (await this.manifest(name)).meta;
 				if (Array.isArray(missing) && missing.length > 0) partial.add(name);
 			} catch (error) {
-				const unreadable =
-					error instanceof RepositoryError ||
-					error instanceof SealError ||
-					error instanceof SyntaxError;
-				if (!unreadable) throw error;
+				if (!isUnreadable(error)) throw error;
 			}
 		}
 		return partial;
+	}
+
+	/**
+	 * The newest of these snapshots that holds something, and whether one newer than it didn't open,
+	 * so that what that one held isn't known.
+	 */
+	async newestHolding(names: string[]): Promise<{ manifest?: Manifest; unopened: boolean }> {
+		let unopened = false;
+		for (const name of [...names].sort().reverse()) {
+			try {
+				const manifest = await this.manifest(name);
+				if (holdsSomething(manifest)) return { manifest, unopened };
+			} catch (error) {
+				if (!isUnreadable(error)) throw error;
+				unopened = true;
+			}
+		}
+		return { unopened };
+	}
+
+	/**
+	 * The snapshot retention never lets go, whatever the policy says: the newest full one that holds
+	 * something, or else the newest partial one. Undefined when none does.
+	 */
+	async lastHolding(names: string[], partial: ReadonlySet<string>): Promise<string | undefined> {
+		const full = await this.newestHolding(names.filter((name) => !partial.has(name)));
+		if (full.manifest) return full.manifest.name;
+		return (await this.newestHolding(names.filter((name) => partial.has(name)))).manifest?.name;
 	}
 
 	/**

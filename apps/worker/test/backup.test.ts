@@ -64,7 +64,7 @@ import {
 	type SnapshotRecord,
 	takeLock,
 } from "../src/catalog";
-import { CopyConfigError, copyNew, copyTarget } from "../src/copy";
+import { CopyConfigError, copyNew, copyTarget, pruneCopy } from "../src/copy";
 import { kvStepKeys, sealKvStep } from "../src/kv-steps";
 import { testerFor, testInterval } from "../src/restore-test";
 import {
@@ -112,6 +112,7 @@ beforeEach(async () => {
 		env.CATALOG.prepare("DELETE FROM copy"),
 		env.CATALOG.prepare("DELETE FROM track_signal"),
 		env.CATALOG.prepare("DELETE FROM job_run"),
+		env.CATALOG.prepare("DELETE FROM first_seen"),
 	]);
 	await offsite("/__reset", "");
 	for (const bucket of [env.VAULT, env.FILES]) {
@@ -2026,6 +2027,108 @@ describe("restore tests", () => {
 		for (const bad of ["0", "1.5", "a week", "400"]) {
 			expect(() => testInterval(bad), bad).toThrow("RESTORE_TEST_DAYS must be");
 		}
+	});
+});
+
+describe("a source that became empty", () => {
+	/** Backs up, empties the source, backs up again, and says what was left. */
+	async function emptied(source: string, empty: () => Promise<unknown>) {
+		expect((await backUp(`${source}-full`, { sources: [source] })).ended).toBe("complete");
+		const before = await (await repository(source)).snapshots();
+		await empty();
+		const result = await backUp(`${source}-empty`, { sources: [source] });
+		const error = await env.CATALOG.prepare("SELECT status, error FROM run WHERE instance = ?1")
+			.bind(`${source}-empty`)
+			.first<{ status: string; error: string | null }>();
+		return {
+			ended: result.ended,
+			...error,
+			before,
+			after: await (await repository(source)).snapshots(),
+		};
+	}
+
+	it("fails a database with no tables, and keeps the last snapshot as the newest", async () => {
+		const run = await emptied("app", () => env.SOURCE_DB.prepare("DROP TABLE person").run());
+		expect(run).toMatchObject({ ended: "errored", status: "failed" });
+		expect(run.error).toContain("no tables to back up");
+		expect(run.after).toEqual(run.before);
+	});
+
+	it("fails an app that lists no objects", async () => {
+		await env.APP_SEED.add("one", ["CREATE TABLE t (x)", "INSERT INTO t VALUES (1)"]);
+		const run = await emptied("objects", () => env.APP_SEED.clear());
+		expect(run).toMatchObject({ ended: "errored", status: "failed" });
+		expect(run.error).toContain("no objects to back up");
+		expect(run.after).toEqual(run.before);
+	});
+
+	it("fails a bucket with no objects", async () => {
+		await env.FILES.put("one.txt", "one");
+		const run = await emptied("files", () => env.FILES.delete("one.txt"));
+		expect(run).toMatchObject({ ended: "errored", status: "failed" });
+		expect(run.after).toEqual(run.before);
+	});
+
+	it("fails a namespace with no keys", async () => {
+		await env.CACHE.put("one", "1");
+		const run = await emptied("cache", () => env.CACHE.delete("one"));
+		expect(run).toMatchObject({ ended: "errored", status: "failed" });
+		expect(run.after).toEqual(run.before);
+	});
+
+	it("leaves a database that never had a table ok", async () => {
+		await env.SOURCE_DB.prepare("DROP TABLE person").run();
+		expect((await backUp("bare-one", { sources: ["app"] })).ended).toBe("complete");
+		expect((await backUp("bare-two", { sources: ["app"] })).ended).toBe("complete");
+		expect(await alerts()).toEqual([]);
+	});
+
+	it("leaves a source that was always empty ok", async () => {
+		expect((await backUp("empty-one", { sources: ["files"] })).ended).toBe("complete");
+		expect((await backUp("empty-two", { sources: ["files"] })).ended).toBe("complete");
+		expect(await alerts()).toEqual([]);
+	});
+
+	it("isn't pruned of the last snapshot that held something", async () => {
+		// As a repository made before empty snapshots were refused: a newer, empty one.
+		const store = new R2Store(env.VAULT, "app/");
+		const made = await Repository.init(store, env.BACKUP_KEY);
+		const source = { kind: "d1", name: "app" };
+		const { entry } = await made.writeFile("database.jsonl", utf8("x"));
+		const day = (n: number) => new Date(Date.UTC(2026, 10, n, 3));
+		const full = await made.commit(source, [entry], { tables: 1 }, day(1));
+		const empty = await made.commit(source, [entry], { tables: 0 }, day(2));
+		await pruneCopy(store, env.BACKUP_KEY, { last: 1, daily: 0, weekly: 0, monthly: 0 });
+		expect(await made.snapshots()).toEqual([full.name, empty.name]);
+	});
+});
+
+describe("a warning on a backup that was made", () => {
+	it("says that a source shrank to a small part", async () => {
+		const add = (id: number) =>
+			env.SOURCE_DB.prepare("INSERT INTO person (id, email) VALUES (?1, ?2)").bind(id, `${id}@x`);
+		await env.SOURCE_DB.batch(Array.from({ length: 30 }, (_, i) => add(100 + i)));
+		await backUp("large", { sources: ["app"] });
+		await env.SOURCE_DB.prepare("DELETE FROM person WHERE id > 1").run();
+		expect((await backUp("small", { sources: ["app"] })).ended).toBe("complete");
+		const alert = await env.CATALOG.prepare("SELECT subject, text FROM alert WHERE key = ?1")
+			.bind("run:small")
+			.first<{ subject: string; text: string }>();
+		expect(alert?.subject).toContain("with a warning");
+		expect(alert?.text).toContain("It holds 1 rows");
+	});
+
+	it("says that a bucket's newest snapshot didn't open", async () => {
+		await env.FILES.put("one.txt", "one");
+		await backUp("sound", { sources: ["files"] });
+		const [name] = await (await repository("files")).snapshots();
+		await env.VAULT.put(`files/snapshots/${name}`, "damaged");
+		await backUp("damaged", { sources: ["files"] });
+		const alert = await env.CATALOG.prepare("SELECT text FROM alert WHERE key = ?1")
+			.bind("run:damaged")
+			.first<{ text: string }>();
+		expect(alert?.text).toContain("didn't open, so every object was read again");
 	});
 });
 

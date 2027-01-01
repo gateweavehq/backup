@@ -288,13 +288,14 @@ export async function reportRun(env: TrackEnv, results: SourceResult[]): Promise
 }
 
 /**
- * Queue and send the daily check's late signals under the same rule. False when a signal didn't go.
+ * Queue and send the daily check's late signals under the same rule. False when a signal didn't go,
+ * or a setting is there but wrong, so none can.
  */
 export async function reportLate(
 	env: TrackEnv,
 	states: { source: string; late: boolean; detail: string }[],
 ): Promise<boolean> {
-	if (!reports(env)) return true;
+	if (!reports(env)) return !env.TRACK_EVENTS_URL?.trim() && !env.TRACK_EVENTS_KEY?.trim();
 	await queueLateSignals(env.CATALOG, states, Date.now());
 	return (await sendTrackSignals(env)).failed === 0;
 }

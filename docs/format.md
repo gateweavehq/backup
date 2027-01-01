@@ -192,6 +192,10 @@ there. What the Worker does, so that pruning is predictable:
 - Partial snapshots ("Manifests") are counted by the same policy, apart from the full ones, so one
   never takes a full snapshot's place. A partial one also goes once it is older than every full one
   kept.
+- The newest full snapshot that holds something (a table, or an object) is never forgotten, or the
+  newest partial one when no full one does, whatever the policy says.
+- A snapshot that would hold nothing, where an earlier one held something, isn't made: the source
+  fails instead.
 - Forgetting a snapshot deletes its manifest. Pruning then deletes the chunks no remaining manifest
   names, and only those: it opens every manifest first, and deletes nothing if one doesn't open.
 - A source whose snapshot came out partial is not pruned that night, in the vault or in the copy.

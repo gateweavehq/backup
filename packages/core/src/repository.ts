@@ -99,6 +99,8 @@ const SNAPSHOT_NAME = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/;
 /** The part of a snapshot's name that tells its second: `20261111T200500Z`. */
 const SECOND_LENGTH = 16;
 /** Only objects named as chunks are pruned; anything else under `data/` isn't ours to delete. */
+/** What one delete request takes at R2. */
+const DELETE_BATCH = 1000;
 const CHUNK_KEY = /^data\/([0-9a-f]{2})\/(\1[0-9a-f]{62})$/;
 
 /** A run's retries all come within this long of its first try. */
@@ -419,8 +421,25 @@ export class Repository {
 			stats.chunks++;
 			if (!used.has(id)) unused.push(id);
 		}
-		for (const id of unused) {
-			this.#known.delete(id);
+		for (let i = 0; i < unused.length; i += DELETE_BATCH) {
+			await this.#deleteChunks(unused.slice(i, i + DELETE_BATCH), stats);
+		}
+		return stats;
+	}
+
+	/** Deletes chunks in one request where the store can, and one by one when that is refused. */
+	async #deleteChunks(ids: string[], stats: PruneStats): Promise<void> {
+		for (const id of ids) this.#known.delete(id);
+		if (this.#store.deleteMany) {
+			try {
+				await this.#store.deleteMany(ids.map(chunkKey));
+				stats.deleted += ids.length;
+				return;
+			} catch {
+				// One by one below says which are held, and fails on anything else.
+			}
+		}
+		for (const id of ids) {
 			try {
 				await this.#store.delete(chunkKey(id));
 				stats.deleted++;
@@ -429,7 +448,6 @@ export class Repository {
 				stats.held++;
 			}
 		}
-		return stats;
 	}
 
 	/**
@@ -451,8 +469,15 @@ export class Repository {
 
 	/** A file's bytes, chunk by chunk, each one checked against its id. */
 	async *readFile(entry: FileEntry): AsyncGenerator<Uint8Array<ArrayBuffer>> {
-		for (const id of entry.chunks) {
-			const blob = await this.#store.get(chunkKey(id));
+		// The next chunk is asked for while this one is used, so two at most are in memory.
+		let ahead: Promise<Uint8Array<ArrayBuffer> | null> | undefined;
+		for (const [i, id] of entry.chunks.entries()) {
+			const fetched = ahead ?? this.#store.get(chunkKey(id));
+			const after = entry.chunks[i + 1];
+			ahead = after === undefined ? undefined : this.#store.get(chunkKey(after));
+			// It is looked at in its turn; until then its failure waits here.
+			ahead?.catch(() => {});
+			const blob = await fetched;
 			if (!blob) throw new RepositoryError(`Chunk ${id} of ${entry.path} is missing.`);
 			const plain = await open(this.#keys, `chunk:${id}`, blob);
 			if ((await chunkIdOf(this.#keys, plain)) !== id) {

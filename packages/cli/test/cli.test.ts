@@ -1027,22 +1027,24 @@ describe("restoring a snapshot of a bucket", () => {
 		const ran = await cli(["restore", broken, "--to", "s3://live/broken"], { env: env() });
 		expect(ran.code).toBe(1);
 		expect(ran.err).toContain("could not be opened");
-		expect([...live.keys()].filter((key) => key.startsWith("broken/"))).toEqual([]);
+		// Objects go up several at a time, so others may be there; the damaged one isn't.
+		expect(live.has("broken/ws-1/f-1/report.pdf")).toBe(false);
 
-		// One put, then the next object fails: the restore says what is there, and run again
-		// once the repository is whole, it puts back the rest.
+		// One object fails, and the one already on its way goes in: the restore says what is
+		// there, and run again once the repository is whole, it puts back the rest.
 		const half = join(temp, `bucket-half-${crypto.randomUUID()}`);
 		cpSync(repo.dir, half, { recursive: true });
 		damage(half, files.get("files/ws-1/f-2/naïve notes.txt"), 0);
 		const stopped = await cli(["restore", half, "--to", "s3://live/half"], { env: env() });
 		expect(stopped.code).toBe(1);
-		expect(stopped.out).toBe("Put back ws-1/f-1/report.pdf\n");
+		expect(stopped.out).toMatch(/^Put back ws-1\/f-1\/report\.pdf\nPut back ws-2\/[^\n]+\n$/);
+		expect(live.has("half/ws-1/f-2/naïve notes.txt")).toBe(false);
 		expect(stopped.err).toContain(
-			"1 object was put back before that; the same restore again puts back the rest.",
+			"2 objects were put back before that; the same restore again puts back the rest.",
 		);
 		const again = await cli(["restore", repo.dir, "--to", "s3://live/half"], { env: env() });
-		expect(again.out).toContain("put back 2 objects");
-		expect(again.out).toContain("1 was there already and left as it is.");
+		expect(again.out).toContain("put back 1 object");
+		expect(again.out).toContain("2 were there already and left as they are.");
 	});
 
 	it("sends a file name that isn't ASCII in the header's standard form, and says so", async () => {

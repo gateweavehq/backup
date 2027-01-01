@@ -193,6 +193,13 @@ interface ListedObject {
 	entry?: FileEntry;
 }
 
+/** What the last snapshot of a bucket holds, by key. */
+interface LastObjects {
+	known: Map<string, { object: BucketObject; entry: FileEntry }>;
+	/** Its name, when it didn't open. */
+	unopened?: string;
+}
+
 /** Where a bucket's listing goes on: after a key, or from R2's cursor. */
 interface ListFrom {
 	after?: string;
@@ -699,6 +706,25 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		const keysForSteps = await kvStepKeys(this.env.BACKUP_KEY ?? "");
 		const listed: ListedObject[] = [];
 		let unopened: string | undefined;
+		// Which snapshot the listing compares with is kept by a step, so a page listed after a stop
+		// compares with the same one as the pages before it. Its index is read once for all pages.
+		const { newest } = await step.do(
+			`${name}: last snapshot`,
+			HEAVY,
+			this.#underLock(name, instance, async () => {
+				const snapshots = await (await this.#repository(source)).snapshots();
+				return { newest: snapshots.at(-1) ?? "" };
+			}),
+		);
+		let reading: Promise<LastObjects> | undefined;
+		const last = () => {
+			reading ??= this.#lastObjects(source, newest).catch((error: unknown) => {
+				// A read that failed is tried again by the step's retry.
+				reading = undefined;
+				throw error;
+			});
+			return reading;
+		};
 		let from: ListFrom | undefined = {};
 		for (let page = 1; from; page++) {
 			const start: ListFrom = from;
@@ -708,7 +734,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				run,
 				`${name}: list ${page}`,
 				HEAVY,
-				this.#underLock(name, instance, () => this.#listBucket(source, start)),
+				this.#underLock(name, instance, async () => this.#listBucket(source, start, await last())),
 			);
 			listed.push(...found.objects);
 			unopened ??= found.unopened;
@@ -851,9 +877,9 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	async #listBucket(
 		source: R2Source,
 		from: ListFrom,
+		{ known, unopened }: LastObjects,
 	): Promise<{ objects: ListedObject[]; next?: ListFrom; unopened?: string }> {
 		const bucket = this.#bucket(source);
-		const { known, unopened } = await this.#lastObjects(source);
 		const said = unopened === undefined ? {} : { unopened };
 		const page = await bucket.list({
 			limit: LIST_OBJECTS,
@@ -887,18 +913,14 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	}
 
 	/**
-	 * What the newest snapshot holds, by key. Empty when there is none, and when it doesn't open:
+	 * What the snapshot `newest` holds, by key. Empty when there is none, and when it doesn't open:
 	 * then every object is read again, and the snapshot this run makes doesn't lean on it. The name of
 	 * one that didn't open comes back too, for the run to say so.
 	 */
-	async #lastObjects(source: R2Source): Promise<{
-		known: Map<string, { object: BucketObject; entry: FileEntry }>;
-		unopened?: string;
-	}> {
+	async #lastObjects(source: R2Source, newest: string): Promise<LastObjects> {
 		const known = new Map<string, { object: BucketObject; entry: FileEntry }>();
+		if (newest === "") return { known };
 		const repo = await this.#repository(source);
-		const newest = (await repo.snapshots()).at(-1);
-		if (newest === undefined) return { known };
 		try {
 			const manifest = await repo.manifest(newest);
 			const index = manifest.files.find((file) => file.path === BUCKET_INDEX);

@@ -1621,6 +1621,30 @@ describe("an R2 bucket", () => {
 		expect(manifest.meta).toMatchObject({ objects: 300, read: 300 });
 	});
 
+	it("reads the last snapshot's list once, however many parts the listing takes", async () => {
+		const custom = { note: "x".repeat(1900) };
+		const keys = Array.from({ length: 900 }, (_, i) => `many/${String(i).padStart(3, "0")}`);
+		for (let i = 0; i < keys.length; i += 50) {
+			await Promise.all(
+				keys.slice(i, i + 50).map((key) => env.FILES.put(key, key, { customMetadata: custom })),
+			);
+		}
+		await backUp("once-first", { sources: ["files"] });
+		const manifests = vi.spyOn(Repository.prototype, "manifest");
+		const files = vi.spyOn(Repository.prototype, "readWholeFile");
+		await backUp("once-second", { sources: ["files"] });
+		const lists = files.mock.calls.filter(([entry]) => entry.path === "bucket.json").length;
+		console.log(`MEASURE lists=${lists} manifests=${manifests.mock.calls.length}`);
+		manifests.mockRestore();
+		files.mockRestore();
+		const repo = await repository("files");
+		const newest = await repo.manifest((await repo.snapshots()).at(-1) ?? "");
+		expect(newest.meta).toMatchObject({ objects: 900, read: 0, reused: 900 });
+		// About 260 of these fit one part, so there are four: one read serves them all, and the
+		// restore test of the run reads the new list itself.
+		expect(lists).toBeLessThanOrEqual(2);
+	}, 60_000);
+
 	it("fails a restore test when bucket.json lists an object the snapshot doesn't hold", async () => {
 		const repo = await Repository.init(new R2Store(env.VAULT, "crafted/"), env.BACKUP_KEY);
 		const object = (key: string, size: number): BucketObject => ({

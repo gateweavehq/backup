@@ -6,7 +6,7 @@ import { checkBackups, deliver, lateAlert, sendAlert } from "../src/alerts";
 import { R2Store } from "../src/bindings";
 import { recordAlert } from "../src/catalog";
 import { jobsHealth } from "../src/health";
-import { queueLateSignals, sendTrackSignals } from "../src/track";
+import { queueLateSignals, queueRunSignals, sendTrackSignals } from "../src/track";
 
 const HOUR = 60 * 60 * 1000;
 const SECRET = btoa("a webhook secret for tests only.");
@@ -372,5 +372,31 @@ describe("GET /health/jobs", () => {
 		expect(health.headers.get("content-type")).toContain("application/json");
 		expect((await exports.JobHealth.fetch("https://backup.invalid/")).status).toBe(404);
 		expect((await exports.default.fetch("https://backup.invalid/health/jobs")).status).toBe(404);
+	});
+});
+
+describe("Track signals of a source that is no longer configured", () => {
+	it("are cleared by the daily check", async () => {
+		const settings = {
+			...env,
+			SOURCES: [{ name: "app", kind: "d1", binding: "SOURCE_DB" }],
+			TRACK_EVENTS_URL: "https://track.example/api/events",
+			TRACK_EVENTS_KEY: `gws_${"a".repeat(43)}`,
+		} as unknown as Env;
+		await queueRunSignals(env.CATALOG, [{ source: "renamed", status: "failed" } as never], 1000);
+		await queueRunSignals(env.CATALOG, [{ source: "app", status: "failed" } as never], 1000);
+		vi.stubGlobal("fetch", async () => new Response(null, { status: 204 }));
+		try {
+			await checkBackups(settings, Date.now(), async () => new Response(null, { status: 204 }));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		const { results } = await env.CATALOG.prepare(
+			"SELECT key, state FROM track_signal WHERE key IN ('backup-failed:renamed', 'backup-failed:app') ORDER BY key",
+		).all();
+		expect(results).toEqual([
+			{ key: "backup-failed:app", state: "open" },
+			{ key: "backup-failed:renamed", state: "cleared" },
+		]);
 	});
 });

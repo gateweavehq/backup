@@ -174,6 +174,28 @@ export async function queueLateSignals(
 	);
 }
 
+/** Clears what is still open for a source that was renamed or removed: no run will ever do it. */
+async function queueGoneSources(db: D1Database, names: string[], at: number): Promise<void> {
+	const { results } = await db
+		.prepare(
+			`SELECT source, kind FROM track_signal
+			WHERE state = 'open' AND source NOT IN (SELECT value FROM json_each(?1))`,
+		)
+		.bind(JSON.stringify(names))
+		.all<{ source: string; kind: TrackSignalKind }>();
+	await queueSignals(
+		db,
+		results.map(({ source, kind }) => ({
+			source,
+			kind,
+			state: "cleared" as const,
+			title: `${source} is no longer backed up`,
+			body: "The source was removed from SOURCES, or renamed.",
+		})),
+		at,
+	);
+}
+
 /** The rows waiting to go to Track: those that haven't failed first, then oldest first. */
 async function unsentTrackSignals(db: D1Database): Promise<TrackSignal[]> {
 	const { results } = await db
@@ -288,14 +310,20 @@ export async function reportRun(env: TrackEnv, results: SourceResult[]): Promise
 }
 
 /**
- * Queue and send the daily check's late signals under the same rule. False when a signal didn't go,
- * or a setting is there but wrong, so none can.
+ * Queue and send the daily check's late signals under the same rule. `configured` says that
+ * `states` names every source in SOURCES, so what is open for another one is cleared. False when
+ * a signal didn't go, or a setting is there but wrong, so none can.
  */
 export async function reportLate(
 	env: TrackEnv,
 	states: { source: string; late: boolean; detail: string }[],
+	configured = false,
 ): Promise<boolean> {
 	if (!reports(env)) return !env.TRACK_EVENTS_URL?.trim() && !env.TRACK_EVENTS_KEY?.trim();
 	await queueLateSignals(env.CATALOG, states, Date.now());
+	if (configured) {
+		const names = states.map(({ source }) => source);
+		await queueGoneSources(env.CATALOG, names, Date.now());
+	}
 	return (await sendTrackSignals(env)).failed === 0;
 }

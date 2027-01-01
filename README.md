@@ -122,7 +122,7 @@ catalog's `database_name` and the Workflow's `name` to `my-backup`, add the cata
 ```sh
 # 3. The catalog's tables, a lock on the bucket, the key, and the Worker.
 bun run wrangler d1 migrations apply my-backup --remote
-bun run wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
+bun run wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30  # per object, from its upload: see docs/deploy.md
 bun run wrangler secret put BACKUP_KEY
 bun run wrangler deploy
 

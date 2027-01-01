@@ -186,6 +186,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
 				io.out(`Snapshot  ${shown.name}\n`);
 				io.out(`Source    ${shown.source.kind} ${shown.source.name}\n`);
 				io.out(`Made      ${shown.created}\n`);
+				const partial = partialNote(shown.meta);
+				if (partial) io.out(`Warning   ${partial}\n`);
 				for (const file of shown.files) io.out(`File      ${file.path}, ${bytes(file.size)}\n`);
 				if (shown.objects && shown.object === null) {
 					io.out(`Objects   ${shown.objects.length}, a database each; --object <name> shows one\n`);
@@ -209,6 +211,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
 				const results = [];
 				for (const name of names) {
 					const result = await checkSnapshot(repo, name);
+					const partial = result.ok ? partialNote((await repo.manifest(name)).meta) : "";
 					results.push(result);
 					if (values.json) continue;
 					if (result.ok) {
@@ -220,7 +223,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
 							result.tables !== undefined
 								? `, restored${objects} ${result.tables} tables and ${result.rows} rows`
 								: "";
-						io.out(`ok      ${name}: read ${bytes(result.bytes)}${restored}\n`);
+						const note = partial ? `, ${partial}` : "";
+						io.out(`ok      ${name}: read ${bytes(result.bytes)}${restored}${note}\n`);
 					} else io.out(`FAILED  ${name}: ${result.error}\n`);
 				}
 				if (values.json) io.out(`${JSON.stringify(results, null, "\t")}\n`);
@@ -228,6 +232,12 @@ export async function run(argv: string[], io: Io): Promise<number> {
 			}
 			case "restore": {
 				const name = await pickSnapshot(repo, snapshot);
+				const partial = partialNote((await repo.manifest(name)).meta);
+				const warn = () => {
+					if (partial) {
+						io.out(`Snapshot ${name} is ${partial}. What is missing was not restored.\n`);
+					}
+				};
 				if (target) {
 					const report = await restoreToBucket(repo, name, target, {
 						...(values.prefix !== undefined ? { prefix: values.prefix } : {}),
@@ -250,6 +260,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
 							`${JSON.stringify(key)}: Content-Disposition went in its standard form, as its file name isn't ASCII.\n`,
 						);
 					}
+					warn();
 					return 0;
 				}
 				const report = await restoreSnapshot(repo, name, {
@@ -286,6 +297,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
 						"Load it into a new D1 database, never the live one:\n  npx wrangler d1 create <new database>\n  npx wrangler d1 execute <new database> --remote --file database.sql\n",
 					);
 				}
+				warn();
 				return 0;
 			}
 		}
@@ -324,7 +336,15 @@ function parse(argv: string[]) {
 function line(info: SnapshotInfo | DamagedSnapshot): string {
 	if ("error" in info) return `${info.name}  DAMAGED: ${info.error}`;
 	const rows = typeof info.meta.rows === "number" ? `, ${info.meta.rows} rows` : "";
-	return `${info.name}  ${info.created}  ${info.source.kind} ${info.source.name}  ${bytes(info.size)}${rows}`;
+	const partial = partialNote(info.meta);
+	const note = partial ? `  ${partial}` : "";
+	return `${info.name}  ${info.created}  ${info.source.kind} ${info.source.name}  ${bytes(info.size)}${rows}${note}`;
+}
+
+/** What a snapshot that lacks objects says of itself, or nothing. */
+function partialNote(meta: Record<string, unknown>): string {
+	const { missing } = meta;
+	return Array.isArray(missing) && missing.length > 0 ? `partial: ${missing.length} missing` : "";
 }
 
 /** Sizes as people read them, in powers of 1000. */

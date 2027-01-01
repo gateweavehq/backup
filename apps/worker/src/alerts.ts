@@ -625,7 +625,7 @@ async function check(env: Env, now: number, send: typeof fetch) {
 	}
 	// Reporting is beside the check. A row that was queued stays unsent for the next one, but the
 	// check's heartbeat says that it didn't all go.
-	const reported = await reportLate(env, states).catch(() => false);
+	const reported = await reportLate(env, states, !configError).catch(() => false);
 	if (errors.length > 0) throw new Error(`Alerts weren't sent. ${errors.join(" ")}`);
 	if (configError) throw configError;
 	const warning = nowhereWarning(env);

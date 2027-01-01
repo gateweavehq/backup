@@ -344,6 +344,19 @@ describe("GET /health/jobs", () => {
 		expect((await answer(settings)).states["morning-check"]).toBe("failed");
 	});
 
+	it("asks the catalog as often for many sources as for one", async () => {
+		const asked = async (...names: string[]) => {
+			const prepare = vi.spyOn(env.CATALOG, "prepare");
+			await jobsHealth(only(...names), Date.now());
+			const times = prepare.mock.calls.length;
+			prepare.mockRestore();
+			return times;
+		};
+		await seen("job:morning-check", HOUR);
+		const many = Array.from({ length: 40 }, (_, index) => `source-${index}`);
+		expect(await asked(...many)).toBe(await asked("one"));
+	});
+
 	it("answers 503 with no jobs when the catalog can't be read", async () => {
 		const CATALOG = {
 			prepare() {

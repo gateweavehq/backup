@@ -173,9 +173,13 @@ is at this section's end.
   Email Service's binding, as text and as an HTML card with no
   images or links to load, and to a webhook signed as Standard
   Webhooks signs one, whichever are set up. It is written to the catalog under its key
-  (`run:<instance>` or `late:<day>`) before it is sent and marked when it has gone, so a retried step
-  doesn't send it twice. One that can't be sent stays there with why, the run ends as it would have,
-  and the morning check tries it again for three days. Its text names sources, snapshots and steps,
+  (`run:<instance>` or `late:<day>`) before it is sent. Each destination is noted right after it got
+  the alert, so a retry sends only to the others, and the alert is marked gone once all have it. A
+  sender claims it for a minute first, so a run and the morning check can't both send it; a claim
+  that was cut off runs out and the next try takes it over. A destination can still get it twice if
+  it got it and the note of that was lost, or if one send outlived the claim. One that can't be sent
+  stays there with why, the run ends as it would have, and the morning check tries it again for three
+  days. Its text names sources, snapshots and steps,
   never data, like the catalog's errors. Opening a Track issue can come through the webhook. When
   `TRACK_EVENTS_URL` and `TRACK_EVENTS_KEY` are set, the same failures also go to Track as source
   events: one signal per source and kind (`backup-failed`, `restore-test-failed`, `backup-late`),

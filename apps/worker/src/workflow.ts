@@ -151,6 +151,8 @@ const ALERT: WorkflowStepConfig = {
 	timeout: "1 minute",
 };
 
+const NO_SOURCES = "Nothing to back up: this run had no sources. SOURCES lists them.";
+
 /** How many of an app's objects one step backs up. A step that fails backs them up again. */
 const OBJECTS_PER_STEP = 20;
 
@@ -259,6 +261,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		}
 		if (read.kind === "bad-names") throw new ConfigError(read.message);
 		const sources = read.sources;
+		// A run with no sources completes, so say that it backed up nothing.
+		if (sources.length === 0) {
+			console.warn(NO_SOURCES);
+			await step.do("sources: nothing to back up", QUICK, async () => NO_SOURCES);
+		}
 		const results: SourceResult[] = [];
 		const force = event.payload?.test === true;
 		for (const source of sources) {

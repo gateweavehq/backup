@@ -424,6 +424,8 @@ export function runAlert(
 
 const HOUR_MS = 60 * 60 * 1000;
 
+const WEEK_MS = 7 * 24 * HOUR_MS;
+
 /** A source without a successful backup started this recently is late. */
 export const LATE_MS = 26 * HOUR_MS;
 
@@ -440,6 +442,8 @@ interface SourceLateness {
 	detail: string;
 	/** When what makes it late began, so that its alert goes once and not once a day. */
 	since?: number;
+	/** Where its weeks late are counted from, for a source that has no run to give `since`. */
+	seen?: number;
 	/** The run's own alert tells of it. */
 	told?: boolean;
 }
@@ -460,6 +464,7 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 				late: true,
 				label: "Never ran",
 				detail: "No backup has started yet.",
+				seen,
 			});
 			continue;
 		}
@@ -539,8 +544,15 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 		tone: isLate ? ("late" as const) : ("good" as const),
 		detail,
 	}));
-	// Keyed by what is late and since when, so the same lateness is one alert however long it lasts.
-	const key = untold.map((s) => `${s.source}=${s.label}@${s.since ?? ""}`).join(";");
+	// Keyed by what is late, since when and for how many whole weeks: the same lateness is one
+	// alert, said again once for each further week, as one mail is easy to miss.
+	const key = untold
+		.map((s) => {
+			const from = s.since ?? s.seen ?? now;
+			const weeks = Math.floor((now - from - LATE_MS) / WEEK_MS);
+			return `${s.source}=${s.label}@${s.since ?? ""}${weeks > 0 ? `+${weeks}w` : ""}`;
+		})
+		.join(";");
 	return compose(`late:${key}`, {
 		tone: "late",
 		heading:

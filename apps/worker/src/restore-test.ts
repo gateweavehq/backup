@@ -21,6 +21,7 @@ import {
 	readKvIndex,
 	restoreSqlStream,
 	SealError,
+	utf8,
 } from "@gateweave/backup-core";
 import { R2Store } from "./bindings";
 
@@ -37,6 +38,26 @@ export interface RestoreTestResult {
 	size: number;
 	/** Why it failed. It names objects and statements, never values. */
 	error?: string;
+	/** Something an owner should know of a snapshot that did pass. */
+	warning?: string;
+}
+
+/** Keys a folder can't hold under their own name, which the restore CLI writes under another. */
+function renamedKeys(keys: string[]): number {
+	const folders = new Set<string>();
+	for (const key of keys) {
+		const parts = key.split("/");
+		for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join("/"));
+	}
+	return keys.filter((key) => {
+		const parts = key.split("/");
+		return (
+			folders.has(key) ||
+			key.includes("\\") ||
+			key.includes("\0") ||
+			parts.some((part) => part === "" || part === "." || part === ".." || utf8(part).length > 255)
+		);
+	}).length;
 }
 
 /** A restore that went wrong in a way that trying again won't change. */
@@ -156,6 +177,14 @@ export class RestoreTest extends DurableObject<Env> {
 			throw new RestoreFailure(`The manifest says ${meant} rows; ${held} ${result.rows}.`);
 		}
 		if (objects !== undefined) result.objects = objects;
+		const index = manifest.files.find((entry) => entry.path === BUCKET_INDEX);
+		if (manifest.source.kind === "r2" && index) {
+			const listed = readBucketIndex(await repo.readWholeFile(index));
+			const count = renamedKeys(listed.map((object) => object.key));
+			if (count > 0) {
+				result.warning = `${count} ${count === 1 ? "key" : "keys"} can't be a file's name as ${count === 1 ? "it is" : "they are"}: a restore to a folder writes ${count === 1 ? "it" : "them"} under renamed/ and lists ${count === 1 ? "it" : "them"}.`;
+			}
+		}
 		result.passed = true;
 	}
 

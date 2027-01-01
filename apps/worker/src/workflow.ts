@@ -10,6 +10,7 @@ import {
 	BucketIndexError,
 	type BucketObject,
 	bucketFile,
+	chunkKey,
 	DUMP_FILE,
 	dumpSqliteTo,
 	type FileEntry,
@@ -171,6 +172,9 @@ interface ObjectPart {
  */
 const LIST_OBJECTS = 1000;
 const LIST_BYTES = 512 * 1024;
+
+/** How many reused chunks one step looks for in the vault, a request each. */
+const CHECK_CHUNKS = 500;
 
 /** How much of a bucket one step reads: this many objects, or bytes, whichever comes first. */
 const READ_OBJECTS = 100;
@@ -394,6 +398,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			}
 			// After the prune and under the lock, so the test also proves the prune left what it needs.
 			test = await this.#testIfDue(id, name, instance, made, step, force);
+			if (test?.warning) warnings = [...(warnings ?? []), test.warning];
 			// Still under the lock, so the vault doesn't change while it is copied.
 			copy = await this.#copyIfSet(id, source, instance, step, !record.missing);
 			if (record.missing) throw new Error(partialReason(source, record));
@@ -693,6 +698,25 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			unopened ??= found.unopened;
 			from = found.next;
 		}
+		// An object that didn't change keeps the last snapshot's chunks. Each is asked for once, and
+		// an object that lost one is read again, which stores it anew.
+		const held = [...new Set(listed.flatMap(({ entry }) => entry?.chunks ?? []))];
+		const gone = new Set<string>();
+		for (let i = 0; i < held.length; i += CHECK_CHUNKS) {
+			const some = held.slice(i, i + CHECK_CHUNKS);
+			const lost = await step.do(
+				`${name}: check chunks ${i / CHECK_CHUNKS + 1}`,
+				HEAVY,
+				this.#underLock(name, instance, () => this.#missingChunks(source, some)),
+			);
+			for (const id of lost) gone.add(id);
+		}
+		let reread = 0;
+		for (const item of listed) {
+			if (!item.entry?.chunks.some((id) => gone.has(id))) continue;
+			delete item.entry;
+			reread++;
+		}
 		const batches: string[][] = [];
 		let batch: string[] = [];
 		let bytes = 0;
@@ -764,6 +788,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					...(unopened
 						? [`The snapshot before, ${unopened}, didn't open, so every object was read again.`]
 						: []),
+					...(reread > 0
+						? [
+								`The vault had lost stored parts of ${reread} ${reread === 1 ? "object" : "objects"}, so ${reread === 1 ? "it was" : "they were"} read again. Check the vault bucket's lifecycle rules.`,
+							]
+						: []),
 					...(await compareWithLast(repo, { kind: "r2", name }, meta)),
 				];
 				const manifest = await repo.commit({ kind: "r2", name }, files, meta);
@@ -782,6 +811,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				};
 			}),
 		);
+	}
+
+	/** Which of these chunks the repository no longer has. */
+	async #missingChunks(source: R2Source, ids: string[]): Promise<string[]> {
+		const store = new R2Store(this.env.VAULT, `${source.name}/`);
+		const there = await Promise.all(ids.map((id) => store.has(chunkKey(id))));
+		return ids.filter((_, i) => !there[i]);
 	}
 
 	/**

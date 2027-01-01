@@ -1505,6 +1505,37 @@ describe("an R2 bucket", () => {
 		expect(same?.new_bytes).toBe(0);
 	});
 
+	it("reads an object again when the vault lost its chunks, and says so", async () => {
+		await addFiles();
+		await backUp("first", { sources: ["files"] });
+		// The objects' chunks go, as a lifecycle rule would take them; bucket.json's stay.
+		const before = await repository("files");
+		const manifest = await before.manifest((await before.snapshots()).at(-1) ?? "");
+		const lost = manifest.files
+			.filter((entry) => entry.path !== "bucket.json")
+			.flatMap((entry) => entry.chunks);
+		await env.VAULT.delete(lost.map((id) => `files/data/${id.slice(0, 2)}/${id}`));
+
+		expect(await backUp("second", { sources: ["files"], test: true })).toMatchObject({
+			ended: "complete",
+			output: [{ status: "ok", test: "passed" }],
+		});
+		const repo = await repository("files");
+		const name = (await repo.snapshots()).at(-1) ?? "";
+		expect(fromUtf8(await fileBytes(repo, name, "w1/i1/one.txt"))).toBe("hello");
+		expect(JSON.stringify(await alerts())).toContain("had lost stored parts of 3 objects");
+	});
+
+	it("says in a restore test which keys can't be a file's name", async () => {
+		await env.FILES.put("photos/", "a folder marker");
+		await env.FILES.put("a//b.txt", "two slashes");
+		expect(await backUp("odd", { sources: ["files"] })).toMatchObject({
+			ended: "complete",
+			output: [{ status: "ok", test: "passed" }],
+		});
+		expect(JSON.stringify(await alerts())).toContain("2 keys can't be a file's name");
+	});
+
 	it("leaves out an object deleted after the listing", async () => {
 		await addFiles();
 		const gone: BucketObject = {

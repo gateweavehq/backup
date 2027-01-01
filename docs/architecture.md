@@ -98,7 +98,7 @@ is at this section's end.
   metadata, and stops short of half a megabyte, since a step's answer is kept and has a limit; the
   next goes on from the last key or R2's cursor. An object the newest snapshot holds with the same
   etag, size and upload time keeps that snapshot's file and isn't read: R2 never changes an object,
-  only replaces it, so those three tell a new one. The rest are read 100 objects or 256 MB to a
+  only replaces it, so those three tell a new one. A chunk such a file points to is looked for in the vault first, and an object that lost one is read again. The rest are read 100 objects or 256 MB to a
   step, streamed into chunks, each at `files/<key>`, and the commit adds `bucket.json`, which lists
   every object with its metadata. One deleted after it was listed is left out. A newest snapshot
   that doesn't open is no help, so then every object is read again.

@@ -352,3 +352,19 @@ describe("pruning", () => {
 		await expect(repo.forget("../config.json")).rejects.toBeInstanceOf(RepositoryError);
 	});
 });
+
+describe("a run's snapshot", () => {
+	it("is made once, however often the run asks", async () => {
+		const { repo } = await fresh();
+		const source = { kind: "d1", name: "app" } as const;
+		const now = new Date("2026-11-11T20:05:00Z");
+		const first = await repo.commit(source, [], { rows: 1 }, now, "run-1/app");
+		const again = await repo.commit(source, [], { rows: 2 }, now, "run-1/app");
+		expect(again).toEqual(first);
+		await repo.commit(source, [], {}, now, "run-2/app");
+		expect(await repo.snapshots()).toHaveLength(2);
+		// Asked for much later it is a new backup.
+		await repo.commit(source, [], {}, new Date("2026-11-13T20:05:00Z"), "run-1/app");
+		expect(await repo.snapshots()).toHaveLength(3);
+	});
+});

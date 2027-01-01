@@ -101,6 +101,14 @@ const SECOND_LENGTH = 16;
 /** Only objects named as chunks are pruned; anything else under `data/` isn't ours to delete. */
 const CHUNK_KEY = /^data\/([0-9a-f]{2})\/(\1[0-9a-f]{62})$/;
 
+/** A run's retries all come within this long of its first try. */
+const RETRY_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+/** The last part of the name of a run's snapshot, so that a retry finds what it already made. */
+async function runSuffix(run: string): Promise<string> {
+	return (await sha256Hex(utf8(run))).slice(0, 8);
+}
+
 /** How far ahead of now the newest snapshot may be and still have been pushed there, not dated. */
 const AHEAD_MS = 60_000;
 
@@ -113,12 +121,15 @@ function secondOf(name: string | undefined): number | undefined {
 }
 
 /** A snapshot's name: when it was made, to the second, and a random part. They sort by time. */
-export function snapshotName(at: Date): string {
+export function snapshotName(
+	at: Date,
+	suffix = toHex(crypto.getRandomValues(new Uint8Array(4))),
+): string {
 	const stamp = at
 		.toISOString()
 		.replace(/[-:]/g, "")
 		.replace(/\.\d{3}/, "");
-	return `${stamp}-${toHex(crypto.getRandomValues(new Uint8Array(4)))}`;
+	return `${stamp}-${suffix}`;
 }
 
 function parseConfig(bytes: Uint8Array): RepositoryConfig {
@@ -260,20 +271,25 @@ export class Repository {
 	 * newest snapshot may be a few seconds ahead, pushed there by others made in the same second:
 	 * then the next goes after it, even when the second it was made in is free again because a
 	 * snapshot there was forgotten.
+	 *
+	 * With `run`, asking again answers with the snapshot that run already made, if it opens.
 	 */
 	async commit(
 		source: SourceInfo,
 		files: FileEntry[],
 		meta: Record<string, unknown> = {},
 		now = new Date(),
+		run?: string,
 	): Promise<Manifest> {
+		const made = run === undefined ? undefined : await this.committed(run, now);
+		if (made) return made;
 		const names = await this.snapshots();
 		const taken = new Set(names.map((n) => n.slice(0, SECOND_LENGTH)));
 		let at = now.getTime();
 		const newest = secondOf(names.at(-1));
 		if (newest !== undefined && newest >= at - 1000 && newest <= at + AHEAD_MS) at = newest + 1000;
 		while (taken.has(snapshotName(new Date(at)).slice(0, SECOND_LENGTH))) at += 1000;
-		const name = snapshotName(new Date(at));
+		const name = snapshotName(new Date(at), run === undefined ? undefined : await runSuffix(run));
 		const manifest: Manifest = {
 			version: FORMAT_VERSION,
 			name,
@@ -285,6 +301,22 @@ export class Repository {
 		const blob = await seal(this.#keys, `snapshot:${name}`, utf8(JSON.stringify(manifest)));
 		await this.#store.put(snapshotKey(name), blob);
 		return manifest;
+	}
+
+	/** The snapshot an earlier try of this run made, if it did and it opens. */
+	async committed(run: string, now = new Date()): Promise<Manifest | undefined> {
+		const suffix = `-${await runSuffix(run)}`;
+		const name = (await this.snapshots()).findLast((one) => one.endsWith(suffix));
+		if (name === undefined) return undefined;
+		try {
+			const manifest = await this.manifest(name);
+			// A run started over long after is a new backup, not a retry.
+			const age = now.getTime() - Date.parse(manifest.created);
+			return age < RETRY_WINDOW_MS ? manifest : undefined;
+		} catch (error) {
+			if (!isUnreadable(error)) throw error;
+			return undefined;
+		}
 	}
 
 	/** Snapshot names, oldest first. */

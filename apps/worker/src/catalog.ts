@@ -189,12 +189,38 @@ export async function failRun(
 	run: { id: string; at: number; error: string },
 ): Promise<void> {
 	await db
-		.prepare("UPDATE run SET status = 'failed', finished_at = ?2, error = ?3 WHERE id = ?1")
+		.prepare(
+			"UPDATE run SET status = 'failed', finished_at = ?2, error = ?3 WHERE id = ?1 AND status = 'running'",
+		)
 		.bind(run.id, run.at, run.error.slice(0, ERROR_LENGTH))
 		.run();
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** What the catalog says of a run that was cut off. */
+export const CUT_OFF = "The run stopped without saying how it ended.";
+
+/**
+ * Fails the runs that were cut off: still "running", started between `since` and `before`, and no
+ * longer holding their source's lock. A run that holds it is left alone.
+ */
+export async function failStuckRuns(
+	db: D1Database,
+	{ now, since, before }: { now: number; since: number; before: number },
+): Promise<void> {
+	await db
+		.prepare(
+			`UPDATE run SET status = 'failed', finished_at = ?1,
+				error = ?4
+			WHERE status = 'running' AND started_at >= ?2 AND started_at < ?3 AND NOT EXISTS (
+				SELECT 1 FROM lock
+				WHERE lock.source = run.source AND lock.holder = run.instance AND lock.until >= ?1
+			)`,
+		)
+		.bind(now, since, before, CUT_OFF)
+		.run();
+}
 
 /**
  * Nightly runs reach a source's test a little earlier or later each night, so a test is due half a
@@ -428,10 +454,15 @@ export async function unsentAlerts(db: D1Database): Promise<Alert[]> {
 export async function newestRun(
 	db: D1Database,
 	source: string,
-): Promise<{ instance: string; startedAt: number; status: "running" | "ok" | "failed" } | null> {
+): Promise<{
+	instance: string;
+	startedAt: number;
+	status: "running" | "ok" | "failed";
+	error: string | null;
+} | null> {
 	return db
 		.prepare(
-			"SELECT instance, started_at AS startedAt, status FROM run WHERE source = ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
+			"SELECT instance, started_at AS startedAt, status, error FROM run WHERE source = ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
 		)
 		.bind(source)
 		.first();

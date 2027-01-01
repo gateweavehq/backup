@@ -273,6 +273,30 @@ async function alerts() {
 }
 
 describe("a backup run", () => {
+	it("keeps one manifest when its commit is tried again after the write", async () => {
+		const original = R2Store.prototype.put;
+		// Counted at the store: pruning would hide a second manifest from a later listing.
+		let manifests = 0;
+		using spy = vi.spyOn(R2Store.prototype, "put").mockImplementation(async function (
+			this: R2Store,
+			...args
+		) {
+			await original.apply(this, args);
+			if (args[0].startsWith("snapshots/") && ++manifests === 1) {
+				throw new Error("the answer was lost");
+			}
+		});
+		const result = await backUp("once", { sources: ["app"] });
+		expect(spy).toHaveBeenCalled();
+		expect(result.ended).toBe("complete");
+		expect(manifests).toBe(1);
+		const names = await (await repository()).snapshots();
+		expect(names).toHaveLength(1);
+		expect(await runs()).toContainEqual(
+			expect.objectContaining({ id: "once/app", status: "ok", snapshot: names[0] }),
+		);
+	});
+
 	it("makes a snapshot that restores to the same rows", async () => {
 		const result = await backUp("first", { sources: ["app"] });
 		expect(result).toEqual({

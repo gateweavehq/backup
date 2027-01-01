@@ -157,6 +157,24 @@ up …", changes nothing, and alerts like any failed run. Start it again when th
 
 Then restore it once, before you need to: [restore.md](restore.md).
 
+## Updating
+
+Get the new code, keeping your `wrangler.jsonc`, and run `bun install` at the root. Then, from
+`apps/worker`, make the catalog's new tables and columns **before** you deploy:
+
+```sh
+bun run wrangler d1 migrations apply my-backup --remote
+bun run wrangler deploy
+```
+
+`deploy` alone leaves the catalog as it was, and the new code then fails where it needs what is
+missing: failure alerts may not go out. With nothing new to apply, the first command changes nothing.
+
+Do not go back to an older version while a backup is running: it may not read what the newer one
+kept for that run, and the source then fails for the night.
+
+If you keep a copy of the restore CLI, [build it again](restore.md#get-the-cli) and replace the copy.
+
 ## Restore tests
 
 Every `RESTORE_TEST_DAYS` days (30 by default), a run restores the snapshot it has just made into a

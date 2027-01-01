@@ -245,6 +245,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
 							`The S3 API keeps custom metadata names in lower case, so the bucket has ${names.join(", ")}.\n`,
 						);
 					}
+					for (const key of report.rewritten) {
+						io.out(
+							`${JSON.stringify(key)}: Content-Disposition went in its standard form, as its file name isn't ASCII.\n`,
+						);
+					}
 					return 0;
 				}
 				const report = await restoreSnapshot(repo, name, {
@@ -254,6 +259,15 @@ export async function run(argv: string[], io: Io): Promise<number> {
 					...(values.prefix !== undefined ? { prefix: values.prefix } : {}),
 				});
 				for (const path of report.written) io.out(`Wrote ${path}\n`);
+				const kept = report.kept.length;
+				if (kept > 0) {
+					io.out(
+						`${kept} ${kept === 1 ? "file was" : "files were"} there already, whole, and left.\n`,
+					);
+				}
+				for (const { name: key, file, why } of report.renamed) {
+					io.out(`${JSON.stringify(key)} is at ${file}: ${why}.\n`);
+				}
 				const tables = report.databases.reduce((sum, d) => sum + d.summary.tables.length, 0);
 				const rows = report.databases.reduce((sum, d) => sum + d.summary.rows, 0);
 				if (report.objects && report.as !== "files") {

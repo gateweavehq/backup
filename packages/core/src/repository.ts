@@ -86,7 +86,8 @@ function isUnreadable(error: unknown): boolean {
 	);
 }
 
-function chunkKey(id: string): string {
+/** Where a repository keeps a chunk: docs/format.md. */
+export function chunkKey(id: string): string {
 	return `data/${id.slice(0, 2)}/${id}`;
 }
 

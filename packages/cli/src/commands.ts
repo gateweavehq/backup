@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import { copyFile, type FileHandle, link, mkdir, open, stat, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+	BUCKET_DIR,
 	BUCKET_INDEX,
 	type BucketHttpMetadata,
 	type BucketObject,
@@ -15,6 +16,7 @@ import {
 	type FileEntry,
 	ident,
 	isDumpFile,
+	keyOf,
 	type Manifest,
 	objectOf,
 	planRestore,
@@ -26,7 +28,8 @@ import {
 	restoreSqlStream,
 	sendable,
 } from "@gateweave/backup-core";
-import { type Placed, PUT_LIMIT, type S3Target } from "./stores";
+import { foldsCase, layOut, type Placed, renamed } from "./layout";
+import { PUT_LIMIT, type Placed as PutPlaced, type S3Target } from "./stores";
 
 /**
  * SQLite, loaded when a command needs it. Node 22 calls `node:sqlite` experimental and says so when
@@ -329,6 +332,10 @@ export interface RestoreReport {
 	name: string;
 	as: RestoreAs;
 	written: string[];
+	/** Files that were there already, whole, from an earlier run of the same restore. */
+	kept: string[];
+	/** Files that couldn't go under their own name: the name, where it is, and why. */
+	renamed: { name: string; file: string; why: string }[];
 	/** Whether the snapshot is of an app's Durable Objects, a database each. */
 	objects: boolean;
 	/** What each database written holds: one, or one per object. */
@@ -339,8 +346,9 @@ export interface RestoreReport {
  * Writes a snapshot out to a folder: as SQL to load into a new D1 database, as a SQLite file, or
  * as the files it holds. A snapshot of an app's Durable Objects writes `<object>.sql` or
  * `<object>.sqlite` for each, or for the one `object` names. It writes only files that aren't
- * there yet, and removes what it wrote when anything fails, so nothing is ever restored over
- * something else.
+ * there yet, so nothing is ever restored over something else. Databases it wrote are removed when
+ * anything fails. Files are each checked before they get their name: they stay, and the same
+ * restore again leaves them and writes the rest.
  */
 export async function restoreSnapshot(
 	repo: Repository,
@@ -363,26 +371,12 @@ export async function restoreSnapshot(
 		);
 		files = files.filter((entry) => entry.path === BUCKET_INDEX || chosen.has(entry.path));
 	}
-	const targets =
-		way === "files"
-			? files.map((file) => join(folder, ...safePath(file.path).split("/")))
-			: dumps.map((dump) => join(folder, `${dump.object ?? "database"}.${way}`));
+	if (way === "files") return restoreFiles(repo, files, folder, { name, objects });
+	const targets = dumps.map((dump) => join(folder, `${dump.object ?? "database"}.${way}`));
 	for (const target of targets) if (await exists(target)) throw taken(target);
 	await mkdir(folder, { recursive: true });
 	const written: string[] = [];
 	try {
-		if (way === "files") {
-			for (const [index, entry] of files.entries()) {
-				const target = targets[index] ?? "";
-				await mkdir(dirname(target), { recursive: true });
-				await writeNew(target, async (file) => {
-					for await (const chunk of verified(repo, entry)) await writeAll(file, chunk);
-					return entry.size;
-				});
-				written.push(target);
-			}
-			return { name, as: way, written, objects, databases: [] };
-		}
 		const databases: RestoreReport["databases"] = [];
 		for (const [index, dump] of dumps.entries()) {
 			const target = targets[index] ?? "";
@@ -394,11 +388,114 @@ export async function restoreSnapshot(
 			written.push(target);
 			databases.push({ object: dump.object, summary });
 		}
-		return { name, as: way, written, objects, databases };
+		return { name, as: way, written, kept: [], renamed: [], objects, databases };
 	} catch (error) {
 		for (const path of written) await unlink(path).catch(() => {});
 		throw error;
 	}
+}
+
+/** What a disk says when it takes no file under a name, though it would under another. */
+const NAME_ERRORS = new Set(["ENAMETOOLONG", "ENOTDIR", "EISDIR", "EEXIST", "EINVAL"]);
+
+/**
+ * Writes a snapshot's files to a folder. Everything already there is looked at before anything is
+ * written: a file with the same bytes is this restore's from before, and any other stops it.
+ */
+async function restoreFiles(
+	repo: Repository,
+	files: FileEntry[],
+	folder: string,
+	{ name, objects }: { name: string; objects: boolean },
+): Promise<RestoreReport> {
+	const folded = await foldsCase(folder);
+	const places = layOut(
+		files.map((entry) => entry.path),
+		{ folded },
+	);
+	const plans: { entry: FileEntry; place: Placed; there: boolean }[] = [];
+	for (const [index, entry] of files.entries()) {
+		let place = places[index] ?? { path: entry.path };
+		// Never outside the folder, whatever a snapshot names.
+		safePath(place.path);
+		let found = await look(join(folder, ...place.path.split("/")));
+		if (found === "no such name" && entry.path.startsWith(BUCKET_DIR)) {
+			place = renamed(entry.path, "this disk takes no such name here");
+			found = await look(join(folder, ...place.path.split("/")));
+		}
+		const target = join(folder, ...place.path.split("/"));
+		if (found === "file" && !(await holds(target, entry))) throw taken(target);
+		if (found === "no such name") throw taken(target);
+		plans.push({ entry, place, there: found === "file" });
+	}
+	const report: RestoreReport = {
+		name,
+		as: "files",
+		written: [],
+		kept: [],
+		renamed: [],
+		objects,
+		databases: [],
+	};
+	const write = async (entry: FileEntry, target: string) => {
+		await mkdir(dirname(target), { recursive: true });
+		await writeNew(target, async (file) => {
+			for await (const chunk of verified(repo, entry)) await writeAll(file, chunk);
+			return entry.size;
+		});
+	};
+	try {
+		for (const { entry, there, ...plan } of plans) {
+			let place = plan.place;
+			let target = join(folder, ...place.path.split("/"));
+			if (there) report.kept.push(target);
+			else {
+				try {
+					await write(entry, target);
+				} catch (error) {
+					const code = (error as { code?: unknown })?.code;
+					if (place.why || !entry.path.startsWith(BUCKET_DIR) || !NAME_ERRORS.has(String(code))) {
+						throw error;
+					}
+					place = renamed(entry.path, `this disk takes no such name (${String(code)})`);
+					target = join(folder, ...place.path.split("/"));
+					await write(entry, target);
+				}
+				report.written.push(target);
+			}
+			if (place.why) {
+				const named = keyOf(entry.path) ?? entry.path;
+				report.renamed.push({ name: named, file: place.path, why: place.why });
+			}
+		}
+	} catch (error) {
+		const whole = report.written.length + report.kept.length;
+		if (whole === 0) throw error;
+		throw new RestoreError(
+			`${messageOf(error)} ${whole} ${whole === 1 ? "file is" : "files are"} written, checked and kept; the same restore again writes the rest.`,
+		);
+	}
+	return report;
+}
+
+/** What is at a path: nothing, a file, or something that leaves no room for a file of that name. */
+async function look(target: string): Promise<"nothing" | "file" | "no such name"> {
+	try {
+		return (await stat(target)).isFile() ? "file" : "no such name";
+	} catch (error) {
+		const code = (error as { code?: unknown })?.code;
+		if (code === "ENOENT") return "nothing";
+		if (code === "ENOTDIR" || code === "ENAMETOOLONG") return "no such name";
+		throw error;
+	}
+}
+
+/** Whether a file has exactly the bytes a snapshot's file has. */
+async function holds(target: string, entry: FileEntry): Promise<boolean> {
+	if ((await stat(target)).size !== entry.size) return false;
+	const hash = createHash("sha256");
+	for await (const chunk of createReadStream(target)) hash.update(chunk as Buffer);
+	return hash.digest("hex") === entry.sha256;
 }
 
 /** The objects a snapshot of a bucket lists in bucket.json, or those whose keys start with `prefix`. */
@@ -459,8 +556,13 @@ function headersOf(object: BucketObject): [string, string][] {
 			headers.push([header, at.toUTCString()]);
 			continue;
 		}
-		if (!plain(value)) throw cannot(`a ${header} that isn't plain ASCII`);
-		headers.push([header, value]);
+		const sent = plain(value)
+			? value
+			: field === "contentDisposition"
+				? standardDisposition(value)
+				: undefined;
+		if (sent === undefined) throw cannot(`a ${header} that isn't plain ASCII`);
+		headers.push([header, sent]);
 	}
 	const names = new Set<string>();
 	for (const [name, value] of Object.entries(object.custom)) {
@@ -474,6 +576,21 @@ function headersOf(object: BucketObject): [string, string][] {
 		headers.push([`x-amz-meta-${name}`, sent]);
 	}
 	return headers;
+}
+
+/**
+ * A Content-Disposition whose file name isn't ASCII, in the form of RFC 6266: a plain name for
+ * old programs, and the real one in `filename*`. Undefined for anything else.
+ */
+function standardDisposition(value: string): string | undefined {
+	const parts = /^([A-Za-z-]+)\s*;\s*filename=(?:"([^"\\]*)"|([^\s";]+))\s*$/.exec(value);
+	const file = parts?.[2] ?? parts?.[3];
+	if (!parts?.[1] || !file || /\p{Cc}/u.test(file) || !file.isWellFormed()) return undefined;
+	const encoded = encodeURIComponent(file).replace(
+		/['()*]/g,
+		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
+	return `${parts[1]}; filename="${file.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encoded}`;
 }
 
 /** Printable ASCII with no space at either end: a header value that arrives as it was sent. */
@@ -501,6 +618,8 @@ export interface BucketRestoreReport {
 	 * lower case, R2's as well, so `uploadedBy` comes back as `uploadedby`.
 	 */
 	lowered: string[];
+	/** The keys whose Content-Disposition went in its standard form for a name that isn't ASCII. */
+	rewritten: string[];
 }
 
 /**
@@ -513,7 +632,7 @@ export async function restoreToBucket(
 	repo: Repository,
 	name: string,
 	target: S3Target,
-	{ prefix, done }: { prefix?: string; done?: (key: string, placed: Placed) => void } = {},
+	{ prefix, done }: { prefix?: string; done?: (key: string, placed: PutPlaced) => void } = {},
 ): Promise<BucketRestoreReport> {
 	const manifest = await repo.manifest(name);
 	const files = new Map(manifest.files.map((entry) => [entry.path, entry] as const));
@@ -542,6 +661,7 @@ export async function restoreToBucket(
 		there: [],
 		bytes: 0,
 		lowered: [],
+		rewritten: [],
 	};
 	const lowered = new Set<string>();
 	try {
@@ -556,6 +676,7 @@ export async function restoreToBucket(
 			if (placed === "created") {
 				report.created.push(object.key);
 				report.bytes += entry.size;
+				if (!plain(object.http.contentDisposition ?? "")) report.rewritten.push(object.key);
 				for (const name of Object.keys(object.custom)) {
 					if (name !== name.toLowerCase()) lowered.add(name);
 				}
@@ -617,7 +738,12 @@ async function writeNew(
 	write: ((file: FileHandle) => Promise<number>) | null,
 	build?: (path: string) => Promise<void>,
 ): Promise<void> {
-	const partial = `${target}.partial-${randomBytes(4).toString("hex")}`;
+	const suffix = `.partial-${randomBytes(4).toString("hex")}`;
+	// Beside the target under its name, unless that name has no room for more.
+	const partial =
+		Buffer.byteLength(basename(target)) + suffix.length <= 255
+			? `${target}${suffix}`
+			: join(dirname(target), suffix);
 	unfinished.add(partial);
 	try {
 		const file = await open(partial, "wx");

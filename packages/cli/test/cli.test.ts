@@ -39,6 +39,7 @@ import {
 } from "@gateweave/backup-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HELP, type Io, run } from "../src/cli";
+import { layOut } from "../src/layout";
 import { FolderStore, StoreError } from "../src/stores";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1044,6 +1045,28 @@ describe("restoring a snapshot of a bucket", () => {
 		expect(again.out).toContain("1 was there already and left as it is.");
 	});
 
+	it("sends a file name that isn't ASCII in the header's standard form, and says so", async () => {
+		const made = await bucketRepository([
+			{
+				object: {
+					key: "statement",
+					etag: "e",
+					uploaded: UPLOADED,
+					http: { contentDisposition: 'attachment; filename="Ödeme ş.pdf"' },
+					custom: {},
+				},
+				bytes: utf8("%PDF-1.7"),
+			},
+		]);
+		const ran = await cli(["restore", made.dir, "--to", "s3://live/named"], { env: env() });
+		expect(ran.err).toBe("");
+		expect(ran.code).toBe(0);
+		expect(header(live.get("named/statement")?.headers ?? [], "Content-Disposition")).toBe(
+			"attachment; filename=\"_deme _.pdf\"; filename*=UTF-8''%C3%96deme%20%C5%9F.pdf",
+		);
+		expect(ran.out).toContain('"statement": Content-Disposition went in its standard form');
+	});
+
 	it("refuses metadata the S3 API can't carry, before putting anything", async () => {
 		const odd: Record<string, string>[] = [{ ünï: "x" }, { tag: "a", TAG: "b" }];
 		for (const custom of odd) {
@@ -1188,5 +1211,75 @@ describe("the bundle", () => {
 		});
 		expect(ran.status).toBe(0);
 		expect(ran.stdout).toContain(first);
+	});
+});
+
+describe("a restore of a bucket with names a folder can't take", () => {
+	const UP = "2026-11-01T00:00:00.000Z";
+	const long = `photos/${"ก".repeat(100)}.jpg`;
+	const samples = (keys: string[]) =>
+		keys.map((key) => ({
+			object: { key, etag: "e", uploaded: UP, http: {}, custom: {} },
+			bytes: utf8(`bytes of ${key}`),
+		}));
+	const renamedFile = (key: string) =>
+		join("renamed", createHash("sha256").update(bucketFile(key)).digest("hex"));
+
+	it("writes every object, and lists those under another name with the reason", async () => {
+		const odd = ["a//b.txt", "/x.txt", "photos/", "reports", long];
+		const made = await bucketRepository(samples([...odd, "reports/q1.pdf", "plain.txt"].sort()));
+		const to = join(temp, "odd-names");
+		const ran = await cli(["restore", made.dir, "--to", to]);
+		expect(ran.err).toBe("");
+		expect(ran.code).toBe(0);
+		expect(readFileSync(join(to, "files", "plain.txt"), "utf8")).toBe("bytes of plain.txt");
+		expect(readFileSync(join(to, "files", "reports", "q1.pdf"), "utf8")).toBe(
+			"bytes of reports/q1.pdf",
+		);
+		for (const key of odd) {
+			expect(readFileSync(join(to, renamedFile(key)), "utf8")).toBe(`bytes of ${key}`);
+			expect(ran.out).toContain(`${JSON.stringify(key)} is at renamed/`);
+		}
+		expect(ran.out).toContain("another name has it as a folder");
+		expect(ran.out).toContain("longer than 255 bytes");
+	});
+
+	it("keeps what it has written when it stops, and the same restore again writes the rest", async () => {
+		const made = await bucketRepository(samples(["1.txt", "2.txt"]));
+		const broken = join(temp, `stops-${crypto.randomUUID()}`);
+		cpSync(made.dir, broken, { recursive: true });
+		const second = made.manifest.files.find((entry) => entry.path === "files/2.txt");
+		damage(broken, second, 0);
+		const to = join(temp, "resumed");
+		const stopped = await cli(["restore", broken, "--to", to]);
+		expect(stopped.code).toBe(1);
+		expect(stopped.err).toContain("the same restore again writes the rest");
+		expect(readFileSync(join(to, "files", "1.txt"), "utf8")).toBe("bytes of 1.txt");
+
+		const again = await cli(["restore", made.dir, "--to", to]);
+		expect(again.err).toBe("");
+		expect(again.code).toBe(0);
+		expect(again.out).toContain("there already, whole, and left");
+		expect(readFileSync(join(to, "files", "2.txt"), "utf8")).toBe("bytes of 2.txt");
+
+		// A file that differs is somebody's own: it stops the restore and stays as it is.
+		writeFileSync(join(to, "files", "2.txt"), "bytes of 9.txt");
+		const refused = await cli(["restore", made.dir, "--to", to]);
+		expect(refused.code).toBe(1);
+		expect(refused.err).toContain("is there already");
+		expect(readFileSync(join(to, "files", "2.txt"), "utf8")).toBe("bytes of 9.txt");
+	});
+});
+
+describe("where a folder restore puts files", () => {
+	it("keeps names apart on a disk that takes two cases for one", () => {
+		const paths = ["files/Report.pdf", "files/report.pdf"];
+		expect(layOut(paths, { folded: false, platform: "linux" })).toEqual(
+			paths.map((path) => ({ path })),
+		);
+		const folded = layOut(paths, { folded: true, platform: "darwin" });
+		expect(folded[0]).toEqual({ path: "files/Report.pdf" });
+		expect(folded[1]?.path).toMatch(/^renamed\/[0-9a-f]{64}$/);
+		expect(folded[1]?.why).toContain("differs only in case");
 	});
 });

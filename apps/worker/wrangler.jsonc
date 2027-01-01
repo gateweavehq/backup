@@ -167,6 +167,16 @@
 					"binding": "PAUSEBYTE_DB",
 					"database_name": "pausebyte_d1_production",
 					"database_id": "289517e5-0fc9-4337-8fd9-0737e7ae0beb"
+				},
+				{
+					"binding": "GROWTH_DB",
+					"database_name": "gateweave-growth-eu",
+					"database_id": "b92fbe77-e89a-4f9b-93cd-56a6f280516b"
+				},
+				{
+					"binding": "SITE_DB",
+					"database_name": "gateweave-site-eu",
+					"database_id": "08e76702-d5fd-4cc5-a628-6db7da24cc51"
 				}
 			],
 			"r2_buckets": [
@@ -228,7 +238,11 @@
 					{ "name": "eversmiletours", "kind": "d1", "binding": "EVERSMILE_DB" },
 					{ "name": "c3lt", "kind": "d1", "binding": "C3LT_DB" },
 					{ "name": "inboxdebug", "kind": "d1", "binding": "INBOXDEBUG_DB" },
-					{ "name": "pausebyte", "kind": "d1", "binding": "PAUSEBYTE_DB" }
+					{ "name": "pausebyte", "kind": "d1", "binding": "PAUSEBYTE_DB" },
+					// Growth seals its connections under its own SECRETS_KEY, so a restore needs that key too.
+					{ "name": "growth", "kind": "d1", "binding": "GROWTH_DB" },
+					// The waitlist of gateweave.com.
+					{ "name": "site", "kind": "d1", "binding": "SITE_DB" }
 				],
 				"RETENTION": "1l 7d 3w",
 				"RESTORE_TEST_DAYS": "30",

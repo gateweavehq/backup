@@ -30,11 +30,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
-          list="xgame92,dependabot[bot],renovate[bot]"
+          # The action compares names, and the author name of a commit can be anything. So on a fork
+          # nobody passes by name: the list holds one word that no commit can carry.
+          list="nobody-$(openssl rand -hex 16)"
           # A comment on an issue that is not a pull request is treated like a fork's.
           cross=$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq .isCrossRepository || echo true)
           if [ "$cross" = "false" ]; then
-            list="$list,devin-ai-integration[bot]"
+            list="xgame92,dependabot[bot],renovate[bot],devin-ai-integration[bot]"
           fi
           echo "list=$list" >> "$GITHUB_OUTPUT"
       # Pinned to a commit because this job runs with write permissions. Tag: v2.6.1

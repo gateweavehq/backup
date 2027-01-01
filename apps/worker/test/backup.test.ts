@@ -324,6 +324,25 @@ describe("a backup run", () => {
 		expect((await env.CATALOG.prepare("SELECT * FROM lock").all()).results).toEqual([]);
 	});
 
+	it("says there is nothing to back up when SOURCES is empty, and still completes", async () => {
+		const original = env.SOURCES;
+		(env as { SOURCES: unknown }).SOURCES = [];
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const said = "Nothing to back up: this run had no sources. SOURCES lists them.";
+			const result = await backUp("no-sources", undefined, undefined, async (instance) => {
+				expect(await instance.waitForStepResult({ name: "sources: nothing to back up" })).toBe(
+					said,
+				);
+			});
+			expect(result).toEqual({ ended: "complete", output: [] });
+			expect(warn).toHaveBeenCalledWith(said);
+		} finally {
+			warn.mockRestore();
+			(env as { SOURCES: unknown }).SOURCES = original;
+		}
+	});
+
 	it("alerts when SOURCES can't be read", async () => {
 		const original = env.SOURCES;
 		(env as { SOURCES: unknown }).SOURCES = "not json";

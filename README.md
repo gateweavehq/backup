@@ -135,6 +135,10 @@ bun run wrangler secret put ALERT_WEBHOOK_SECRET
 bun run wrangler workflows trigger my-backup '{"sources":["shop"],"test":true,"alert":true}'
 bun run wrangler d1 execute my-backup --remote \
   --command "SELECT source, status, snapshot, row_count, error FROM run ORDER BY started_at DESC LIMIT 5"
+
+# The restore test has a row of its own: a run can say ok above and its test failed.
+bun run wrangler d1 execute my-backup --remote \
+  --command "SELECT source, snapshot, status, row_count, error FROM restore_test ORDER BY tested_at DESC LIMIT 5"
 ```
 
 For alerts by email instead, or as well, [docs/deploy.md](docs/deploy.md#alerts) has the binding,

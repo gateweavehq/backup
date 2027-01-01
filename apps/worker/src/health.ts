@@ -3,9 +3,9 @@
  * (docs/deploy.md, "Watching it from outside"). It names jobs only, never a source or an error.
  */
 import { LATE_MS } from "./alerts";
-import { firstSeen, jobRun, newestCopy, newestRun, runHistory, testHistory } from "./catalog";
+import { firstSeen, jobRun, type SourceHistory, sourceHistories } from "./catalog";
 import { testInterval } from "./restore-test";
-import { parseSources, type Source } from "./sources";
+import { parseSources } from "./sources";
 
 export interface JobHealthEntry {
 	name: "nightly-backup" | "morning-check" | "restore-test";
@@ -37,17 +37,14 @@ function entry(
  * Late while any source has no successful run in LATE_MS, counted for one that never had any from
  * when it first ran or was first seen; failed while one's newest run failed.
  */
-async function nightly(env: Env, sources: Source[], now: number): Promise<JobHealthEntry> {
+function nightly(env: Env, sources: SourceHistory[], now: number): JobHealthEntry {
 	let age = 0;
 	let failed = false;
 	let late = sources.length === 0;
 	const copied = (env.COPY_TO?.trim() ?? "") !== "";
-	for (const { name } of sources) {
-		const run = await newestRun(env.CATALOG, name);
-		const { lastOk, first } = await runHistory(env.CATALOG, name);
-		if (run?.status === "failed") failed = true;
-		if (copied && (await newestCopy(env.CATALOG, name)) === "failed") failed = true;
-		const seen = await firstSeen(env.CATALOG, `source:${name}`, now);
+	for (const { newestRun, lastOk, firstRun: first, newestCopy, seen } of sources) {
+		if (newestRun === "failed") failed = true;
+		if (copied && newestCopy === "failed") failed = true;
 		if ((lastOk ?? Math.min(first ?? seen, seen)) < now - LATE_MS) late = true;
 		age = Math.max(age, now - (lastOk ?? first ?? now));
 	}
@@ -69,7 +66,7 @@ async function morning(env: Env, now: number): Promise<JobHealthEntry> {
  * A source's test runs every RESTORE_TEST_DAYS; one that never passed counts from its first run,
  * and one that never ran from when it was first seen.
  */
-async function restoreTests(env: Env, sources: Source[], now: number): Promise<JobHealthEntry> {
+function restoreTests(env: Env, sources: SourceHistory[], now: number): JobHealthEntry {
 	let age = 0;
 	let failed = false;
 	let days = 30;
@@ -78,14 +75,9 @@ async function restoreTests(env: Env, sources: Source[], now: number): Promise<J
 	} catch {
 		failed = true;
 	}
-	for (const { name } of sources) {
-		const { newest, passedAt } = await testHistory(env.CATALOG, name);
-		if (newest === "failed") failed = true;
-		const since =
-			passedAt ??
-			(await runHistory(env.CATALOG, name)).first ??
-			(await firstSeen(env.CATALOG, `source:${name}`, now));
-		age = Math.max(age, now - since);
+	for (const { newestTest, testPassedAt, firstRun, seen } of sources) {
+		if (newestTest === "failed") failed = true;
+		age = Math.max(age, now - (testPassedAt ?? firstRun ?? seen));
 	}
 	const late = sources.length === 0 || age > lateAfter(days * DAY_MINUTES);
 	return entry("restore-test", age, failed, late);
@@ -95,12 +87,9 @@ async function restoreTests(env: Env, sources: Source[], now: number): Promise<J
 export async function jobsHealth(env: Env, now: number): Promise<Response> {
 	let jobs: JobHealthEntry[] = [];
 	try {
-		const sources = parseSources(env.SOURCES);
-		jobs = [
-			await nightly(env, sources, now),
-			await morning(env, now),
-			await restoreTests(env, sources, now),
-		];
+		const names = parseSources(env.SOURCES).map(({ name }) => name);
+		const sources = await sourceHistories(env.CATALOG, names, now);
+		jobs = [nightly(env, sources, now), await morning(env, now), restoreTests(env, sources, now)];
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 	}

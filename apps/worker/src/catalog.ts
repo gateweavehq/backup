@@ -388,30 +388,6 @@ export async function runHistory(
 	return row ?? { lastOk: null, first: null };
 }
 
-/** How the source's newest restore test went, and when one last passed. */
-export async function testHistory(
-	db: D1Database,
-	source: string,
-): Promise<{ newest: "passed" | "failed" | null; passedAt: number | null }> {
-	const row = await db
-		.prepare(
-			`SELECT
-			(SELECT status FROM restore_test WHERE source = ?1 ORDER BY tested_at DESC LIMIT 1) AS newest,
-			(SELECT max(tested_at) FROM restore_test WHERE source = ?1 AND status = 'passed') AS passedAt`,
-		)
-		.bind(source)
-		.first<{ newest: "passed" | "failed" | null; passedAt: number | null }>();
-	return row ?? { newest: null, passedAt: null };
-}
-
-/** How the source's newest copy outside Cloudflare went. Null if it has none. */
-export async function newestCopy(db: D1Database, source: string): Promise<"ok" | "failed" | null> {
-	return db
-		.prepare("SELECT status FROM copy WHERE source = ?1 ORDER BY copied_at DESC LIMIT 1")
-		.bind(source)
-		.first<"ok" | "failed">("status");
-}
-
 /** Keeps when a job last ran, and whether all of it worked. */
 export async function recordJobRun(
 	db: D1Database,
@@ -456,4 +432,54 @@ export async function firstSeen(db: D1Database, name: string, now: number): Prom
 		.bind(name)
 		.first<number>("at");
 	return at ?? 0;
+}
+
+/** What the job health needs to know of one source. */
+export interface SourceHistory {
+	name: string;
+	newestRun: "running" | "ok" | "failed" | null;
+	lastOk: number | null;
+	firstRun: number | null;
+	newestTest: "passed" | "failed" | null;
+	testPassedAt: number | null;
+	newestCopy: "ok" | "failed" | null;
+	/** As `firstSeen` answers. */
+	seen: number;
+}
+
+/**
+ * All sources' histories in two queries. Asked one source at a time, the health page took longer
+ * with each source, until nothing waited for its answer.
+ */
+export async function sourceHistories(
+	db: D1Database,
+	names: string[],
+	now: number,
+): Promise<SourceHistory[]> {
+	const list = JSON.stringify(names);
+	await db
+		.prepare(
+			`INSERT INTO first_seen (name, at) SELECT 'source:' || value, ?2 FROM json_each(?1)
+			WHERE true ON CONFLICT (name) DO NOTHING`,
+		)
+		.bind(list, now)
+		.run()
+		.catch(() => {
+			console.error("When something was first seen couldn't be written.");
+		});
+	const { results } = await db
+		.prepare(
+			`SELECT value AS name,
+			(SELECT status FROM run WHERE source = value ORDER BY started_at DESC, id DESC LIMIT 1) AS newestRun,
+			(SELECT max(started_at) FROM run WHERE source = value AND status = 'ok') AS lastOk,
+			(SELECT min(started_at) FROM run WHERE source = value) AS firstRun,
+			(SELECT status FROM restore_test WHERE source = value ORDER BY tested_at DESC LIMIT 1) AS newestTest,
+			(SELECT max(tested_at) FROM restore_test WHERE source = value AND status = 'passed') AS testPassedAt,
+			(SELECT status FROM copy WHERE source = value ORDER BY copied_at DESC LIMIT 1) AS newestCopy,
+			coalesce((SELECT at FROM first_seen WHERE first_seen.name = 'source:' || value), 0) AS seen
+			FROM json_each(?1)`,
+		)
+		.bind(list)
+		.all<SourceHistory>();
+	return results;
 }

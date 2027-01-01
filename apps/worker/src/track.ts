@@ -155,21 +155,30 @@ export async function queueRunSignals(
 	return queueSignals(db, desired, at);
 }
 
-/** The late-backup signals the daily check's per-source states imply. */
+/**
+ * The late-backup signals the daily check's per-source states imply. A source whose failed run has
+ * its own signal open gets no second one.
+ */
 export async function queueLateSignals(
 	db: D1Database,
-	states: { source: string; late: boolean; detail: string }[],
+	states: { source: string; late: boolean; detail: string; told?: boolean }[],
 	at: number,
 ): Promise<number> {
+	const { results } = await db
+		.prepare("SELECT source FROM track_signal WHERE kind = 'backup-failed' AND state = 'open'")
+		.all<{ source: string }>();
+	const failed = new Set(results.map(({ source }) => source));
 	return queueSignals(
 		db,
-		states.map(({ source, late, detail }) => ({
-			source,
-			kind: "backup-late" as const,
-			state: late ? ("open" as const) : ("cleared" as const),
-			title: late ? `Backup of ${source} is late` : `Backup of ${source} is on time`,
-			body: late ? detail : "A later backup started on time.",
-		})),
+		states
+			.filter(({ source, told }) => !(told && failed.has(source)))
+			.map(({ source, late, detail }) => ({
+				source,
+				kind: "backup-late" as const,
+				state: late ? ("open" as const) : ("cleared" as const),
+				title: late ? `Backup of ${source} is late` : `Backup of ${source} is on time`,
+				body: late ? detail : "A later backup started on time.",
+			})),
 		at,
 	);
 }
@@ -316,7 +325,7 @@ export async function reportRun(env: TrackEnv, results: SourceResult[]): Promise
  */
 export async function reportLate(
 	env: TrackEnv,
-	states: { source: string; late: boolean; detail: string }[],
+	states: { source: string; late: boolean; detail: string; told?: boolean }[],
 	configured = false,
 ): Promise<boolean> {
 	if (!reports(env)) return !env.TRACK_EVENTS_URL?.trim() && !env.TRACK_EVENTS_KEY?.trim();

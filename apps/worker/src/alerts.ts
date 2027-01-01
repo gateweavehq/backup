@@ -11,7 +11,10 @@ import {
 	recordAlert,
 	recordJobRun,
 	releaseAlert,
+	runAlertStands,
+	runFailures,
 	runHistory,
+	supersedeAlert,
 	unsentAlerts,
 } from "./catalog";
 import { ConfigError, parseSources } from "./sources";
@@ -258,7 +261,8 @@ function codeOf(error: unknown): string {
 }
 
 /**
- * Sends an alert the catalog holds, unless it went already, and notes where it went. It is claimed
+ * Sends an alert the catalog holds, unless it went already, and notes where it went. With nowhere
+ * set up it stays unsent. It is claimed
  * first, so one sender at a time has it: AlertBusyError when another does. Safe to repeat: a
  * destination noted as reached is left out. Only one that got it just before the note was written
  * gets it twice.
@@ -285,7 +289,8 @@ export async function sendAlert(
 		if (wrong.length > 0) {
 			throw new AlertConfigError(wrong.map((error) => error.message).join(" "));
 		}
-		await markAlertSent(env.CATALOG, alert.key, went, now());
+		if (went.length === 0) await releaseAlert(env.CATALOG, alert.key, until);
+		else await markAlertSent(env.CATALOG, alert.key, went, now());
 		return went;
 	} catch (error) {
 		await releaseAlert(env.CATALOG, alert.key, until);
@@ -427,6 +432,10 @@ interface SourceLateness {
 	late: boolean;
 	label: string;
 	detail: string;
+	/** When what makes it late began, so that its alert goes once and not once a day. */
+	since?: number;
+	/** The run's own alert tells of it. */
+	told?: boolean;
 }
 
 /** How each source stands for the daily check, with the words its alert and Track signal use. */
@@ -458,13 +467,16 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 				late: true,
 				label: "Stuck",
 				detail: `The backup that started ${started} hasn't ended.`,
+				since: run.startedAt,
 			});
-		} else if (run.status === "failed") {
+		} else if (run.status === "failed" && run.startedAt >= now - LATE_MS) {
 			states.push({
 				source,
 				late: true,
 				label: "Failed",
 				detail: `The backup that started ${started} failed.`,
+				since: run.startedAt,
+				told: await runAlertStands(env.CATALOG, run.instance),
 			});
 		} else if (run.startedAt < now - LATE_MS) {
 			states.push({
@@ -472,12 +484,14 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 				late: true,
 				label: "Late",
 				detail: `No backup has started since ${started}.`,
+				since: run.startedAt,
 			});
 		} else if (since < now - LATE_MS) {
 			states.push({
 				source,
 				late: true,
 				label: "Late",
+				...(lastOk !== null && { since: lastOk }),
 				detail:
 					lastOk === null
 						? "No backup has succeeded yet."
@@ -498,16 +512,17 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 /**
  * The alert for backups that didn't happen: a source whose newest run failed, started over LATE_MS
  * ago or has been going for over STUCK_MS, that has none, or whose newest successful run started
- * over LATE_MS ago. A run that fails sends its own alert; this also catches the runs that never got
- * that far, and says again what still fails. It lists the sources on time too.
- * Undefined when every source is on time.
+ * over LATE_MS ago. A run that fails sends its own alert, so its failure is left to that one; this
+ * catches the runs that never got that far. It lists the sources on time too.
+ * Undefined when every source is on time, or its run's alert tells of it.
  */
 export async function lateAlert(env: Env, now: number): Promise<Alert | undefined> {
 	return alertForLateness(await sourceLateness(env, now), now);
 }
 
 function alertForLateness(states: SourceLateness[], now: number): Alert | undefined {
-	const late = states.filter(({ late: isLate }) => isLate).map(({ source }) => source);
+	const untold = states.filter((state) => state.late && !state.told);
+	const late = untold.map(({ source }) => source);
 	if (late.length === 0) return undefined;
 	const items = states.map(({ source, late: isLate, label, detail }) => ({
 		source,
@@ -515,8 +530,9 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 		tone: isLate ? ("late" as const) : ("good" as const),
 		detail,
 	}));
-	const day = new Date(now).toISOString().slice(0, 10);
-	return compose(`late:${day}`, {
+	// Keyed by what is late and since when, so the same lateness is one alert however long it lasts.
+	const key = untold.map((s) => `${s.source}=${s.label}@${s.since ?? ""}`).join(";");
+	return compose(`late:${key}`, {
 		tone: "late",
 		heading:
 			late.length === 1
@@ -561,6 +577,41 @@ async function tellWithoutCatalog(env: Env, now: number, send: typeof fetch): Pr
 	}
 }
 
+/** At most this many alerts go in one check; the rest wait for the next. */
+const SENT_PER_CHECK = 10;
+
+/**
+ * The unsent alerts that still say what is so, and lets go of the rest: a late alert other than
+ * today's, a run's failures that a later run has put right or told of anew, and, of the run alerts
+ * that tell of no failure, all but the newest.
+ */
+async function stillTrue(
+	env: Env,
+	unsent: Alert[],
+	late: string | undefined,
+	now: number,
+): Promise<Alert[]> {
+	let names: string[] | undefined;
+	try {
+		names = parseSources(env.SOURCES).map(({ name }) => name);
+	} catch (error) {
+		if (!(error instanceof ConfigError)) throw error;
+	}
+	const newestRunAlert = unsent.findLast(({ key }) => key.startsWith("run:"))?.key;
+	const due: Alert[] = [];
+	for (const alert of unsent) {
+		let so = true;
+		if (alert.key.startsWith("late:")) so = alert.key === late;
+		else if (alert.key.startsWith("run:")) {
+			const { failures, current } = await runFailures(env.CATALOG, alert.key.slice(4), names);
+			so = failures > 0 ? current > 0 : alert.key === newestRunAlert;
+		}
+		if (so) due.push(alert);
+		else await supersedeAlert(env.CATALOG, alert.key, now);
+	}
+	return due;
+}
+
 /**
  * The daily check, from the Worker's cron: alerts when backups are late, and sends again every
  * alert that didn't go, such as one a setting kept back that is now fixed. Throws when one doesn't
@@ -570,7 +621,8 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 	let ok = false;
 	try {
 		const { reported, ...result } = await check(env, now, send);
-		ok = reported;
+		// With nowhere to send, the check hasn't done its job, and the job's health says so.
+		ok = reported && !("warning" in result);
 		return result;
 	} finally {
 		await recordJobRun(env.CATALOG, "morning-check", now, ok).catch(() => {
@@ -602,20 +654,19 @@ async function check(env: Env, now: number, send: typeof fetch) {
 	let due: Alert[];
 	try {
 		if (late) await recordAlert(env.CATALOG, late, now);
-		due = await unsentAlerts(env.CATALOG);
+		due = await stillTrue(env, await unsentAlerts(env.CATALOG), late?.key, now);
 	} catch (error) {
 		await tellWithoutCatalog(env, now, send);
 		throw error;
 	}
 	const errors: string[] = [];
-	let busy = 0;
-	for (const alert of due) {
+	let sent = 0;
+	for (const alert of due.slice(0, SENT_PER_CHECK)) {
 		try {
-			await sendAlert(env, alert, () => now, send);
+			if ((await sendAlert(env, alert, () => now, send)).length > 0) sent += 1;
 		} catch (error) {
 			// A run is sending it just now. If that fails, it is still unsent tomorrow.
 			if (error instanceof AlertBusyError) {
-				busy += 1;
 				continue;
 			}
 			const message = error instanceof Error ? error.message : String(error);
@@ -632,7 +683,7 @@ async function check(env: Env, now: number, send: typeof fetch) {
 	if (warning) console.warn(warning);
 	return {
 		late: late !== undefined,
-		sent: due.length - busy,
+		sent,
 		reported,
 		...(warning && { warning }),
 	};

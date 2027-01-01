@@ -215,12 +215,14 @@ bun run wrangler d1 execute my-backup --remote \
   --command "SELECT key, subject, sent_to, sent_at, error FROM alert ORDER BY made_at DESC LIMIT 5"
 ```
 
-`sent_to` lists where it went; it is empty when nothing is set up. An alert that couldn't go keeps
-its `error`, and the daily check sends it again every day until it goes.
+`sent_to` lists where it went. An alert that couldn't go keeps its `error`, and the daily check sends
+it again every day until it goes. One that stopped being so before it reached anyone is not sent, and
+shows `superseded`.
 
-With neither email nor a webhook set up, alerts are kept but go nowhere. Each run then warns, in a
-step called `alerts: nowhere to send` (`wrangler workflows instances describe my-backup latest`)
-and in its log, and so does the daily check. It is a warning: the backups still run.
+With neither email nor a webhook set up, alerts are kept unsent. Each run then warns, in a step
+called `alerts: nowhere to send` (`wrangler workflows instances describe my-backup latest`) and in
+its log, so does the daily check, and `/health/jobs` shows `morning-check` as failed. The backups
+still run. Once a destination is set up, the next daily check sends what is still so.
 
 ### Reporting into Track
 
@@ -256,11 +258,11 @@ account that has a service binding to it:
 It answers 200 when every job is `ok` and 503 otherwise, cached for at most 60 seconds, and an
 empty list when the catalog or `SOURCES` can't be read. It names jobs only, never a source.
 
-| Job              | `failed`                                                            | `late`                                           |
-| ---------------- | ------------------------------------------------------------------- | ------------------------------------------------ |
-| `nightly-backup` | A source's newest run, or its newest copy, failed                   | A source has had no successful run for 26 hours  |
-| `morning-check`  | The check threw, an alert didn't go, or Track reporting didn't work | It hasn't run for 25 hours                       |
-| `restore-test`   | A source's newest restore test failed                               | No pass for twice `RESTORE_TEST_DAYS` and 15 min |
+| Job              | `failed`                                                         | `late`                                           |
+| ---------------- | ---------------------------------------------------------------- | ------------------------------------------------ |
+| `nightly-backup` | A source's newest run, or its newest copy, failed                | A source has had no successful run for 26 hours  |
+| `morning-check`  | The check threw, an alert didn't or couldn't go, or Track failed | It hasn't run for 25 hours                       |
+| `restore-test`   | A source's newest restore test failed                            | No pass for twice `RESTORE_TEST_DAYS` and 15 min |
 
 `ageMinutes` is the time since the run, the check or the passed test that is furthest back. A new
 deployment and a new source aren't late before their first turn: what never ran counts from when

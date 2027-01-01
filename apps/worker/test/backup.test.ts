@@ -670,8 +670,8 @@ describe("a backup run", () => {
 			subject: "Gateweave Backup: the backup of broken failed",
 			text: expect.any(String),
 			html: expect.stringMatching(/^<!doctype html>/),
-			sent_to: "",
-			sent_at: expect.any(Number),
+			sent_to: null,
+			sent_at: null,
 			error: null,
 			sending_until: null,
 		});
@@ -2658,7 +2658,7 @@ describe("alerts", () => {
 			expect.objectContaining({
 				key: "run:asked-for",
 				subject: "Gateweave Backup: every backup was made (a test alert)",
-				sent_to: "",
+				sent_to: null,
 			}),
 		]);
 	});
@@ -2805,11 +2805,12 @@ describe("alerts", () => {
 		await startedRun("cache", HOUR, "ok");
 		expect(await checkBackups(env, Date.now())).toEqual({
 			late: false,
-			sent: 1,
+			sent: 0,
 			warning: NO_DESTINATION,
 		});
+		// Nowhere to send, so it stays unsent.
 		expect(await alerts()).toEqual([
-			expect.objectContaining({ key: "run:unsent", sent_to: "", error: null }),
+			expect.objectContaining({ key: "run:unsent", sent_to: null, sent_at: null }),
 		]);
 	});
 
@@ -2823,11 +2824,10 @@ describe("alerts", () => {
 		await worker.scheduled(controller, env);
 
 		const [late] = await alerts();
-		const day = new Date().toISOString().slice(0, 10);
 		expect(late).toMatchObject({
-			key: `late:${day}`,
+			key: expect.stringMatching(/^late:app=Late@\d+;broken=Stuck@\d+$/),
 			subject: "Gateweave Backup: the backups of app and broken are late",
-			sent_to: "",
+			sent_to: null,
 		});
 		const time = "\\d{1,2} [A-Z][a-z]{2} \\d{4}, \\d\\d:\\d\\d UTC";
 		expect(String(late?.text).split("\n")).toEqual([
@@ -2853,7 +2853,7 @@ describe("alerts", () => {
 			"",
 		]);
 
-		// Once a day, however often the check runs.
+		// Once, however often the check runs.
 		expect(await checkBackups(env, Date.now())).toEqual({
 			late: true,
 			sent: 0,
@@ -2884,7 +2884,7 @@ describe("alerts", () => {
 		expect(String(config?.text)).toContain("SOURCES can't be read: SOURCES is not JSON.");
 		expect(String(config?.text)).toContain("Earlier alerts are retried meanwhile.");
 		expect(rows.find((row) => row.key === "run:before-bad-sources")).toMatchObject({
-			sent_to: "",
+			sent_to: null,
 			error: null,
 		});
 	});

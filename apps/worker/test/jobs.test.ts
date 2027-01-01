@@ -261,8 +261,13 @@ describe("GET /health/jobs", () => {
 	it("is ok when every source succeeded, the check ran and the tests passed", async () => {
 		await ran("app", 6 * HOUR, "ok");
 		await tested("app", "passed", 6 * HOUR);
-		await checkBackups(only("app"), Date.now());
-		expect(await answer(only("app"))).toEqual({
+		const settings = {
+			...only("app"),
+			ALERT_WEBHOOK_URL: "https://hooks.example/",
+			ALERT_WEBHOOK_SECRET: SECRET,
+		} as unknown as Env;
+		await checkBackups(settings, Date.now(), posted());
+		expect(await answer(settings)).toEqual({
 			status: 200,
 			ok: true,
 			states: { "nightly-backup": "ok", "morning-check": "ok", "restore-test": "ok" },
@@ -398,5 +403,75 @@ describe("Track signals of a source that is no longer configured", () => {
 			{ key: "backup-failed:app", state: "open" },
 			{ key: "backup-failed:renamed", state: "cleared" },
 		]);
+	});
+});
+
+describe("an alert is told once, and only while it is so", () => {
+	const HOOK = { ALERT_WEBHOOK_URL: "https://hooks.example/", ALERT_WEBHOOK_SECRET: SECRET };
+	const subjects = (send: ReturnType<typeof posted>) =>
+		send.mock.calls.length === 0
+			? Promise.resolve([] as string[])
+			: Promise.all(
+					(send.mock.calls as unknown as [Request][]).map(
+						async ([request]) =>
+							((await request.clone().json()) as { data: { subject: string } }).data.subject,
+					),
+				);
+	const alert = (key: string) =>
+		recordAlert(env.CATALOG, { key, subject: key, text: "t" }, Date.now());
+	const settings = (more: object = HOOK) => ({ ...only("app"), ...more }) as unknown as Env;
+
+	/** A run of "app" this long ago, under the instance its alert is keyed by. */
+	const run = (instance: string, ago: number, status: "ok" | "failed") =>
+		env.CATALOG.prepare(
+			"INSERT INTO run (id, instance, source, started_at, status) VALUES (?1, ?1, 'app', ?2, ?3)",
+		)
+			.bind(instance, Date.now() - ago, status)
+			.run();
+
+	it("stays unsent with nowhere to send, and the job's health says so", async () => {
+		await run("one", HOUR, "failed");
+		await alert("run:one");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		await checkBackups(only("app"), Date.now());
+		warn.mockRestore();
+		expect(await env.CATALOG.prepare("SELECT sent_at FROM alert").first()).toEqual({
+			sent_at: null,
+		});
+		const health = (await (await jobsHealth(only("app"), Date.now())).json()) as {
+			jobs: { name: string; state: string }[];
+		};
+		expect(health.jobs.find(({ name }) => name === "morning-check")?.state).toBe("failed");
+
+		const send = posted();
+		await checkBackups(settings(), Date.now(), send);
+		expect(await subjects(send)).toEqual(["run:one"]);
+	});
+
+	it("drops a failure that a later run put right, and an older late alert", async () => {
+		await run("old", 20 * HOUR, "failed");
+		await run("new", HOUR, "ok");
+		await alert("run:old");
+		await alert("late:app=Late@1");
+		const send = posted();
+		expect(await checkBackups(settings(), Date.now(), send)).toMatchObject({ sent: 0 });
+		expect(send).not.toHaveBeenCalled();
+	});
+
+	it("tells one failed backup once, and not again as late", async () => {
+		await run("one", 6 * HOUR, "failed");
+		await alert("run:one");
+		const send = posted();
+		await checkBackups(settings(), Date.now(), send);
+		await checkBackups(settings(), Date.now() + HOUR, send);
+		expect(await subjects(send)).toEqual(["run:one"]);
+	});
+
+	it("tells the same lateness once, not every day", async () => {
+		await run("one", 30 * HOUR, "ok");
+		const send = posted();
+		await checkBackups(settings(), Date.now(), send);
+		await checkBackups(settings(), Date.now() + 24 * HOUR, send);
+		expect(send).toHaveBeenCalledTimes(1);
 	});
 });

@@ -281,7 +281,9 @@ export async function recordAlert(db: D1Database, alert: Alert, at: number): Pro
 	await db
 		.prepare(
 			`INSERT INTO alert (key, made_at, subject, text, html) VALUES (?1, ?2, ?3, ?4, ?5)
-			ON CONFLICT (key) DO NOTHING`,
+			ON CONFLICT (key) DO UPDATE SET made_at = excluded.made_at, subject = excluded.subject,
+				text = excluded.text, html = excluded.html, sent_to = NULL, sent_at = NULL, error = NULL
+				WHERE alert.sent_to = 'superseded'`,
 		)
 		.bind(alert.key, at, alert.subject, alert.text, alert.html ?? null)
 		.run();
@@ -328,7 +330,69 @@ export async function alertSent(db: D1Database, key: string): Promise<boolean> {
 	return at !== null;
 }
 
-/** Notes where an alert went: `went` is empty when no destination is set up. */
+/**
+ * Lets an alert that never reached anyone go unsent for good, as what it said is no longer so. One
+ * under the same key that is so again is made anew by `recordAlert`.
+ */
+export async function supersedeAlert(db: D1Database, key: string, at: number): Promise<void> {
+	await db
+		.prepare(
+			`UPDATE alert SET sent_to = COALESCE(NULLIF(sent_to, ''), 'superseded'), sent_at = ?2,
+				error = NULL WHERE key = ?1 AND sent_at IS NULL
+				AND (sending_until IS NULL OR sending_until <= ?2)`,
+		)
+		.bind(key, at)
+		.run();
+}
+
+/** Whether a run's alert is still on its way, or reached a destination. */
+export async function runAlertStands(db: D1Database, instance: string): Promise<boolean> {
+	const row = await db
+		.prepare(
+			`SELECT 1 FROM alert WHERE key = ?1
+				AND (sent_at IS NULL OR sent_to NOT IN ('', 'superseded'))`,
+		)
+		.bind(`run:${instance}`)
+		.first();
+	return row !== null;
+}
+
+/**
+ * What a run failed at, for the sources named (all when `names` is undefined): how many failures it
+ * had, and how many of them nothing has run since to put right or to tell of anew.
+ */
+export async function runFailures(
+	db: D1Database,
+	instance: string,
+	names: string[] | undefined,
+): Promise<{ failures: number; current: number }> {
+	const row = await db
+		.prepare(
+			`WITH failed (source, kind, at) AS (
+				SELECT source, 'run', started_at FROM run WHERE instance = ?1 AND status = 'failed'
+				UNION ALL
+				SELECT t.source, 'test', t.tested_at FROM restore_test AS t JOIN run AS r ON r.id = t.run
+					WHERE r.instance = ?1 AND t.status = 'failed'
+				UNION ALL
+				SELECT c.source, 'copy', c.copied_at FROM copy AS c JOIN run AS r ON r.id = c.run
+					WHERE r.instance = ?1 AND c.status = 'failed'
+			)
+			SELECT count(*) AS failures, count(CASE WHEN
+				(?2 IS NULL OR f.source IN (SELECT value FROM json_each(?2))) AND NOT CASE f.kind
+				WHEN 'run' THEN EXISTS (SELECT 1 FROM run AS n
+					WHERE n.source = f.source AND n.started_at > f.at AND n.status <> 'running')
+				WHEN 'test' THEN EXISTS (SELECT 1 FROM restore_test AS n
+					WHERE n.source = f.source AND n.tested_at > f.at)
+				ELSE EXISTS (SELECT 1 FROM copy AS n WHERE n.source = f.source AND n.copied_at > f.at)
+				END THEN 1 END) AS current
+			FROM failed AS f`,
+		)
+		.bind(instance, names ? JSON.stringify(names) : null)
+		.first<{ failures: number; current: number }>();
+	return row ?? { failures: 0, current: 0 };
+}
+
+/** Notes where an alert went. */
 export async function markAlertSent(
 	db: D1Database,
 	key: string,
@@ -364,10 +428,10 @@ export async function unsentAlerts(db: D1Database): Promise<Alert[]> {
 export async function newestRun(
 	db: D1Database,
 	source: string,
-): Promise<{ startedAt: number; status: "running" | "ok" | "failed" } | null> {
+): Promise<{ instance: string; startedAt: number; status: "running" | "ok" | "failed" } | null> {
 	return db
 		.prepare(
-			"SELECT started_at AS startedAt, status FROM run WHERE source = ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
+			"SELECT instance, started_at AS startedAt, status FROM run WHERE source = ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
 		)
 		.bind(source)
 		.first();

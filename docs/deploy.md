@@ -192,7 +192,8 @@ bun run wrangler secret put ALERT_TO
 signed as [Standard Webhooks](https://www.standardwebhooks.com) signs one, so its libraries check
 it. Set two secrets: `ALERT_WEBHOOK_URL`, an https address, and `ALERT_WEBHOOK_SECRET`, at least 24
 random bytes in base64 (`whsec_` in front or not). `webhook-id` is the same each time an alert is
-sent, so the receiver can drop a second copy.
+sent, so the receiver can drop a second copy. Give the address that answers itself: a redirect isn't
+followed, and the alert counts as not sent.
 
 A setting that is there but wrong stops alerts, not backups, and the catalog says which. To check
 that alerts arrive, add `"alert": true` to a run, which sends one even if nothing failed:

@@ -114,6 +114,28 @@ describe("two destinations", () => {
 		expect(send).toHaveBeenCalledTimes(1);
 	});
 
+	it("keep the alert unsent when the webhook sends it on to a page", async () => {
+		// As a real fetch does: the page's 200 is all a caller that follows the redirect sees.
+		const send = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+			new Request(input, init).redirect === "manual"
+				? new Response(null, { status: 302, headers: { location: "https://hooks.example/login" } })
+				: new Response("Sign in"),
+		);
+		const settings = {
+			...env,
+			ALERT_WEBHOOK_URL: "https://hooks.example/",
+			ALERT_WEBHOOK_SECRET: SECRET,
+		} as unknown as Env;
+		await recordAlert(env.CATALOG, ALERT, Date.now());
+		await expect(sendAlert(settings, ALERT, Date.now, send)).rejects.toThrow(
+			"The alert webhook answered 302.",
+		);
+		expect(await env.CATALOG.prepare("SELECT sent_to, sent_at FROM alert").first()).toEqual({
+			sent_to: null,
+			sent_at: null,
+		});
+	});
+
 	it("send the email when the webhook's setting is wrong, and keep the alert unsent", async () => {
 		const { binding, sent } = email();
 		const settings = {

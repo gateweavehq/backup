@@ -202,7 +202,9 @@ export async function deliver(
 	}
 	if (destinations.webhook && !went.includes("webhook")) {
 		const request = await signedRequest(alert, destinations.webhook, at);
+		// A redirect isn't followed: the page it leads to answers 200 without having got the alert.
 		const response = await send(request, {
+			redirect: "manual",
 			signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
 		}).catch(() => undefined);
 		if (response?.ok) await reached("webhook");

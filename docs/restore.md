@@ -101,6 +101,9 @@ tool. `--as files` writes the files the snapshot holds, as they were backed up (
 
 ## Restore an app's Durable Objects
 
+A partial snapshot lacks objects that couldn't be backed up when it was made; its manifest lists
+them under `missing` ([format.md](format.md#manifests)). Restore those from an earlier snapshot.
+
 A snapshot of an app's Durable Objects holds a database per object. `show` lists them, and
 `--object <name>` shows one's tables. `restore` writes `<object>.sql` for each object, or
 `<object>.sqlite` with `--as sqlite`; `--object` restores only the one it names:

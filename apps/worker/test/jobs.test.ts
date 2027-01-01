@@ -1,0 +1,274 @@
+import { introspectWorkflowInstance } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { Repository, retainApart } from "@gateweave/backup-core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { checkBackups, deliver, lateAlert, sendAlert } from "../src/alerts";
+import { R2Store } from "../src/bindings";
+import { recordAlert } from "../src/catalog";
+import { jobsHealth } from "../src/health";
+import { queueLateSignals, sendTrackSignals } from "../src/track";
+
+const HOUR = 60 * 60 * 1000;
+const SECRET = btoa("a webhook secret for tests only.");
+
+beforeEach(async () => {
+	await env.CATALOG.batch(
+		["run", "snapshot", "lock", "restore_test", "alert", "copy", "track_signal", "job_run"].map(
+			(table) => env.CATALOG.prepare(`DELETE FROM ${table}`),
+		),
+	);
+});
+
+async function ran(source: string, ago: number, status: "running" | "ok" | "failed") {
+	const at = Date.now() - ago;
+	await env.CATALOG.prepare(
+		"INSERT INTO run (id, instance, source, started_at, status) VALUES (?1, ?1, ?2, ?3, ?4)",
+	)
+		.bind(`${source}-${at}`, source, at, status)
+		.run();
+}
+
+const only = (...names: string[]) =>
+	({
+		...env,
+		COPY_TO: "",
+		SOURCES: names.map((name) => ({ name, kind: "d1", binding: "SOURCE_DB" })),
+	}) as unknown as Env;
+
+function email(error?: Error & { code?: string }) {
+	const sent: { subject: string }[] = [];
+	const binding = {
+		async send(message: { subject: string }) {
+			if (error) throw error;
+			sent.push(message);
+		},
+	} as unknown as SendEmail;
+	return { binding, sent };
+}
+
+const posted = () => vi.fn(async () => new Response(null, { status: 204 }));
+
+describe("the morning check", () => {
+	it("tells of a newest run that failed", async () => {
+		await ran("app", 6 * HOUR, "failed");
+		expect((await lateAlert(only("app"), Date.now()))?.text).toContain("Failed");
+	});
+
+	it("tells of a source with no success in 26 hours, though a run started since", async () => {
+		await ran("app", 30 * HOUR, "ok");
+		await ran("app", 4 * HOUR, "running");
+		expect((await lateAlert(only("app"), Date.now()))?.text).toContain(
+			"No backup has succeeded since",
+		);
+	});
+
+	it("says that the catalog can't be read, then throws", async () => {
+		const { binding, sent } = email();
+		const CATALOG = {
+			prepare() {
+				throw new Error("D1_ERROR: gone");
+			},
+		} as unknown as D1Database;
+		const settings = {
+			...only("app"),
+			CATALOG,
+			ALERT_FROM: "backup@example.com",
+			ALERT_TO: "owner@example.com",
+			EMAIL: binding,
+		} as unknown as Env;
+		await expect(checkBackups(settings, Date.now())).rejects.toThrow("D1_ERROR");
+		expect(sent.map((message) => message.subject)).toEqual([
+			"Gateweave Backup: the catalog can't be read",
+		]);
+	});
+});
+
+describe("two destinations", () => {
+	const ALERT = { key: "run:two", subject: "s", text: "t" };
+
+	it("post the webhook when the email fails", async () => {
+		const send = posted();
+		const error = Object.assign(new Error("no"), { code: "E_SENDER_NOT_VERIFIED" });
+		const destinations = {
+			email: { binding: email(error).binding, from: "a@example.com", to: ["b@example.com"] },
+			webhook: { url: "https://hooks.example/", secret: new Uint8Array(32) },
+		};
+		await expect(deliver(ALERT, destinations, new Date(), send)).rejects.toThrow(
+			"E_SENDER_NOT_VERIFIED",
+		);
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+
+	it("send the email when the webhook's setting is wrong, and keep the alert unsent", async () => {
+		const { binding, sent } = email();
+		const settings = {
+			...env,
+			ALERT_FROM: "backup@example.com",
+			ALERT_TO: "owner@example.com",
+			ALERT_WEBHOOK_URL: "https://hooks.example/",
+			ALERT_WEBHOOK_SECRET: btoa("short"),
+			EMAIL: binding,
+		} as unknown as Env;
+		await recordAlert(env.CATALOG, ALERT, Date.now());
+		await expect(sendAlert(settings, ALERT)).rejects.toThrow("ALERT_WEBHOOK_SECRET");
+		expect(sent).toHaveLength(1);
+		expect(await env.CATALOG.prepare("SELECT sent_to, sent_at FROM alert").first()).toEqual({
+			sent_to: "email",
+			sent_at: null,
+		});
+		// With the setting put right, only the webhook is left.
+		const send = posted();
+		await sendAlert({ ...settings, ALERT_WEBHOOK_SECRET: SECRET } as Env, ALERT, Date.now, send);
+		expect([sent.length, send.mock.calls.length]).toEqual([1, 1]);
+	});
+});
+
+async function runToEnd(
+	id: string,
+	sources: string[],
+	change?: Parameters<Awaited<ReturnType<typeof introspectWorkflowInstance>>["modify"]>[0],
+) {
+	await using instance = await introspectWorkflowInstance(env.BACKUP, id);
+	await instance.modify(async (m) => {
+		await m.disableRetryDelays();
+		await change?.(m);
+	});
+	await env.BACKUP.create({ id, params: { sources } });
+	await instance.waitForStatus("errored");
+	return {
+		run: await env.CATALOG.prepare("SELECT status, snapshot, error FROM run WHERE instance = ?1")
+			.bind(id)
+			.first<{ status: string; snapshot: string | null; error: string }>(),
+		test: await env.CATALOG.prepare("SELECT status FROM restore_test").first("status"),
+	};
+}
+
+describe("a backup run", () => {
+	it("keeps the other objects when one can't be backed up, and marks the snapshot", async () => {
+		await env.APP_SEED.clear();
+		await env.APP_SEED.add("good", ["CREATE TABLE t (x)", "INSERT INTO t VALUES (1)"]);
+		await env.APP_SEED.add("not a file name", ["CREATE TABLE t (x)"]);
+		const { run, test } = await runToEnd("partial", ["objects"]);
+
+		expect(run?.status).toBe("failed");
+		expect(run?.error).toContain("1 of 2 objects couldn't be backed up");
+		expect(run?.error).toContain("not a file name");
+		const repo = await Repository.open(new R2Store(env.VAULT, "objects/"), env.BACKUP_KEY);
+		const manifest = await repo.manifest(run?.snapshot ?? "");
+		expect(manifest.meta).toMatchObject({ objects: 1, missing: ["not a file name"] });
+		expect(await repo.partialSnapshots(await repo.snapshots())).toEqual(new Set([run?.snapshot]));
+		expect(test).toBe("passed");
+	});
+
+	it("tests the restore also when the prune fails", async () => {
+		await env.SOURCE_DB.prepare("CREATE TABLE IF NOT EXISTS t (x)").run();
+		const { run, test } = await runToEnd("unpruned", ["app"], async (m) => {
+			await m.mockStepError({ name: "app: prune" }, new Error("The prune broke."));
+		});
+		expect(run?.error).toContain("was made, but then: The prune broke.");
+		expect(test).toBe("passed");
+	});
+});
+
+describe("retention", () => {
+	const policy = { last: 1, daily: 2, weekly: 0, monthly: 0 };
+	const day = (n: number) => `202611${String(n).padStart(2, "0")}T030000Z-00000000`;
+
+	it("never gives a full snapshot's place to a partial one", () => {
+		const names = [day(1), day(2), day(3), day(4)];
+		const partial = new Set([day(3), day(4)]);
+		expect(retainApart(names, partial, policy).keep).toEqual([day(4), day(3), day(2), day(1)]);
+	});
+
+	it("lets a partial one go once it is older than every full one kept", () => {
+		const names = [day(1), day(2), day(3)];
+		expect(retainApart(names, new Set([day(1)]), policy).forget).toEqual([day(1)]);
+	});
+});
+
+describe("Track signals that keep failing", () => {
+	it("don't hold back newer ones", async () => {
+		const settings = {
+			CATALOG: env.CATALOG,
+			TRACK_EVENTS_URL: "https://track.example/api/events",
+			TRACK_EVENTS_KEY: `gws_${"a".repeat(43)}`,
+		};
+		const late = (source: string) => ({ source, late: true, detail: "Late." });
+		const old = Array.from({ length: 20 }, (_, i) => late(`old-${i}`));
+		await queueLateSignals(env.CATALOG, old, 1000);
+		await sendTrackSignals(settings, async () => new Response(null, { status: 400 }));
+		await queueLateSignals(env.CATALOG, [late("new")], 2000);
+		const send = vi.fn(async (_url: unknown, init?: RequestInit) => {
+			const { subject } = JSON.parse(String(init?.body)) as { subject: string };
+			return new Response(null, { status: subject === "new" ? 204 : 400 });
+		});
+		expect(await sendTrackSignals(settings, send as typeof fetch)).toMatchObject({ sent: 1 });
+	});
+});
+
+describe("GET /health/jobs", () => {
+	const answer = async (settings: Env) => {
+		const response = await jobsHealth(settings, Date.now());
+		const body = await response.json<{ ok: boolean; jobs: { name: string; state: string }[] }>();
+		const states = Object.fromEntries(body.jobs.map((job) => [job.name, job.state]));
+		return { status: response.status, ok: body.ok, states };
+	};
+	const tested = (source: string, status: "passed" | "failed", ago: number) =>
+		env.CATALOG.prepare(
+			`INSERT INTO restore_test (run, source, snapshot, tested_at, status, table_count, row_count, size)
+			VALUES (?1, ?2, 'x', ?3, ?4, 0, 0, 0)`,
+		)
+			.bind(`${source}-${ago}`, source, Date.now() - ago, status)
+			.run();
+
+	it("is ok when every source succeeded, the check ran and the tests passed", async () => {
+		await ran("app", 6 * HOUR, "ok");
+		await tested("app", "passed", 6 * HOUR);
+		await checkBackups(only("app"), Date.now());
+		expect(await answer(only("app"))).toEqual({
+			status: 200,
+			ok: true,
+			states: { "nightly-backup": "ok", "morning-check": "ok", "restore-test": "ok" },
+		});
+	});
+
+	it("says late and failed, naming jobs and no source", async () => {
+		await ran("app", 30 * HOUR, "ok");
+		await tested("app", "failed", 6 * HOUR);
+		const late = await jobsHealth(only("app"), Date.now());
+		expect(late.status).toBe(503);
+		expect(late.headers.get("cache-control")).toBe("public, max-age=60");
+		expect(late.headers.get("set-cookie")).toBeNull();
+		expect(await late.clone().text()).not.toContain('"app"');
+		expect((await answer(only("app"))).states).toEqual({
+			"nightly-backup": "late",
+			"morning-check": "late",
+			"restore-test": "failed",
+		});
+		await ran("app", HOUR, "failed");
+		expect((await answer(only("app"))).states["nightly-backup"]).toBe("failed");
+	});
+
+	it("says the morning check failed when an alert didn't go", async () => {
+		const settings = { ...only("app"), ALERT_TO: "owner@example.com" } as unknown as Env;
+		await expect(checkBackups(settings, Date.now())).rejects.toThrow("Alerts weren't sent");
+		expect((await answer(settings)).states["morning-check"]).toBe("failed");
+	});
+
+	it("answers 503 with no jobs when the catalog can't be read", async () => {
+		const CATALOG = {
+			prepare() {
+				throw new Error("D1_ERROR");
+			},
+		} as unknown as D1Database;
+		const response = await jobsHealth({ ...only("app"), CATALOG } as Env, Date.now());
+		expect([response.status, await response.json()]).toEqual([503, { ok: false, jobs: [] }]);
+	});
+
+	it("is served by the JobHealth entrypoint alone", async () => {
+		const health = await exports.JobHealth.fetch("https://backup.invalid/health/jobs");
+		expect(health.headers.get("content-type")).toContain("application/json");
+		expect((await exports.JobHealth.fetch("https://backup.invalid/")).status).toBe(404);
+		expect((await exports.default.fetch("https://backup.invalid/health/jobs")).status).toBe(404);
+	});
+});

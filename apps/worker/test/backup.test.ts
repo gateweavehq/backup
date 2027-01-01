@@ -111,6 +111,7 @@ beforeEach(async () => {
 		env.CATALOG.prepare("DELETE FROM alert"),
 		env.CATALOG.prepare("DELETE FROM copy"),
 		env.CATALOG.prepare("DELETE FROM track_signal"),
+		env.CATALOG.prepare("DELETE FROM job_run"),
 	]);
 	await offsite("/__reset", "");
 	for (const bucket of [env.VAULT, env.FILES]) {
@@ -2684,7 +2685,7 @@ describe("alerts", () => {
 			"cache     On time",
 			expect.stringMatching(new RegExp(`^ {10}Last started ${time}\\.$`)),
 			"",
-			"The nightly run didn't start, or stopped part way. The Workflow's instances say which:",
+			"The nightly run didn't start, stopped part way, or failed. The Workflow's instances say which:",
 			"  npx wrangler workflows instances list gateweave-backup",
 			"",
 			"--",
@@ -2783,6 +2784,7 @@ describe("alerts", () => {
 		await startedRun("app", 6 * HOUR, "ok");
 		// A run cut off long ago is past, once a newer one ran.
 		await startedRun("broken", 50 * HOUR, "running");
+		await startedRun("broken", 20 * HOUR, "ok");
 		await startedRun("broken", 2 * HOUR, "running");
 		await startedRun("objects", 6 * HOUR, "ok");
 		await startedRun("files", 6 * HOUR, "ok");

@@ -8,7 +8,9 @@ import {
 	newestRun,
 	noteAlertWent,
 	recordAlert,
+	recordJobRun,
 	releaseAlert,
+	runHistory,
 	unsentAlerts,
 } from "./catalog";
 import { ConfigError, parseSources } from "./sources";
@@ -71,38 +73,64 @@ function parseSender(value: string): string | EmailAddress {
 	return name ? { name, email } : email;
 }
 
-/** Where alerts go. Nowhere is allowed; a setting that is there but wrong is refused. */
-export function destinationsOf(env: AlertSettings): Destinations {
+/**
+ * Where alerts go, each destination read on its own, so that a wrong setting of one doesn't take the
+ * other's alerts with it. Nowhere is allowed.
+ */
+export function readDestinations(env: AlertSettings): {
+	destinations: Destinations;
+	wrong: AlertConfigError[];
+} {
 	const destinations: Destinations = {};
+	const wrong: AlertConfigError[] = [];
+	for (const read of [() => emailOf(env, destinations), () => webhookOf(env, destinations)]) {
+		try {
+			read();
+		} catch (error) {
+			if (!(error instanceof AlertConfigError)) throw error;
+			wrong.push(error);
+		}
+	}
+	return { destinations, wrong };
+}
+
+/** As `readDestinations`, refusing a setting that is there but wrong. */
+export function destinationsOf(env: AlertSettings): Destinations {
+	const { destinations, wrong } = readDestinations(env);
+	if (wrong[0]) throw wrong[0];
+	return destinations;
+}
+
+function emailOf(env: AlertSettings, destinations: Destinations): void {
 	const from = env.ALERT_FROM?.trim() ?? "";
 	const to = (env.ALERT_TO ?? "")
 		.split(",")
 		.map((address) => address.trim())
 		.filter((address) => address !== "");
-	if (from !== "" || to.length > 0) {
-		if (from === "" || to.length === 0) {
-			throw new AlertConfigError("Email alerts need both ALERT_FROM and ALERT_TO.");
-		}
-		if (!to.every((address) => ADDRESS.test(address))) {
-			throw new AlertConfigError("ALERT_TO must be email addresses, separated by commas.");
-		}
-		if (!env.EMAIL) throw new AlertConfigError("Email alerts need the EMAIL binding.");
-		destinations.email = { binding: env.EMAIL, from: parseSender(from), to };
+	if (from === "" && to.length === 0) return;
+	if (from === "" || to.length === 0) {
+		throw new AlertConfigError("Email alerts need both ALERT_FROM and ALERT_TO.");
 	}
+	if (!to.every((address) => ADDRESS.test(address))) {
+		throw new AlertConfigError("ALERT_TO must be email addresses, separated by commas.");
+	}
+	if (!env.EMAIL) throw new AlertConfigError("Email alerts need the EMAIL binding.");
+	destinations.email = { binding: env.EMAIL, from: parseSender(from), to };
+}
+
+function webhookOf(env: AlertSettings, destinations: Destinations): void {
 	const url = env.ALERT_WEBHOOK_URL?.trim() ?? "";
-	if (url !== "") {
-		let parsed: URL;
-		try {
-			parsed = new URL(url);
-		} catch {
-			throw new AlertConfigError("ALERT_WEBHOOK_URL isn't a URL.");
-		}
-		if (parsed.protocol !== "https:") {
-			throw new AlertConfigError("ALERT_WEBHOOK_URL must be https.");
-		}
-		destinations.webhook = { url: parsed.href, secret: webhookSecret(env.ALERT_WEBHOOK_SECRET) };
+	if (url === "") return;
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new AlertConfigError("ALERT_WEBHOOK_URL isn't a URL.");
 	}
-	return destinations;
+	if (parsed.protocol !== "https:") {
+		throw new AlertConfigError("ALERT_WEBHOOK_URL must be https.");
+	}
+	destinations.webhook = { url: parsed.href, secret: webhookSecret(env.ALERT_WEBHOOK_SECRET) };
 }
 
 /** What a run and the daily check say when alerts are set up to go nowhere. */
@@ -154,28 +182,34 @@ export async function deliver(
 	note: (went: string[]) => Promise<void> = async () => {},
 ): Promise<string[]> {
 	const went = [...before];
+	const failures: string[] = [];
+	const reached = async (destination: string) => {
+		went.push(destination);
+		await note([...went]);
+	};
 	if (destinations.email && !went.includes("email")) {
 		const { binding, from, to } = destinations.email;
+		let sent = false;
 		try {
 			const { subject, text, html } = alert;
 			await binding.send({ from, to, subject, text, ...(html ? { html } : {}) });
+			sent = true;
 		} catch (error) {
-			throw new Error(`The alert email wasn't sent: ${codeOf(error)}.`);
+			failures.push(`The alert email wasn't sent: ${codeOf(error)}.`);
 		}
-		went.push("email");
-		await note([...went]);
+		if (sent) await reached("email");
 	}
 	if (destinations.webhook && !went.includes("webhook")) {
 		const request = await signedRequest(alert, destinations.webhook, at);
 		const response = await send(request, {
 			signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
 		}).catch(() => undefined);
-		if (!response?.ok) {
-			throw new Error(`The alert webhook answered ${response ? response.status : "nothing"}.`);
+		if (response?.ok) await reached("webhook");
+		else {
+			failures.push(`The alert webhook answered ${response ? response.status : "nothing"}.`);
 		}
-		went.push("webhook");
-		await note([...went]);
 	}
+	if (failures.length > 0) throw new Error(failures.join(" "));
 	return went;
 }
 
@@ -243,14 +277,14 @@ export async function sendAlert(
 		throw new AlertBusyError("The alert is being sent by another try.");
 	}
 	try {
-		const went = await deliver(
-			alert,
-			destinationsOf(env),
-			new Date(now()),
-			send,
-			claim.went,
-			(soFar) => noteAlertWent(env.CATALOG, alert.key, soFar),
+		const { destinations, wrong } = readDestinations(env);
+		const went = await deliver(alert, destinations, new Date(now()), send, claim.went, (soFar) =>
+			noteAlertWent(env.CATALOG, alert.key, soFar),
 		);
+		// The alert stays unsent until the wrong destination has it too.
+		if (wrong.length > 0) {
+			throw new AlertConfigError(wrong.map((error) => error.message).join(" "));
+		}
 		await markAlertSent(env.CATALOG, alert.key, went, now());
 		return went;
 	} catch (error) {
@@ -313,7 +347,10 @@ export function runAlert(
 		};
 		if (r.status === "failed") {
 			const detail = withWarning("The backup failed. The snapshots made before it stay.");
-			return { source, label: "Failed", tone: "bad", detail, ...(r.error && { error: r.error }) };
+			const error = [r.error, r.testError && `Restore test: ${r.testError}`]
+				.filter(Boolean)
+				.join(" ");
+			return { source, label: "Failed", tone: "bad", detail, ...(error && { error }) };
 		}
 		const snapshot = `Snapshot ${r.snapshot ?? ""}`;
 		if (r.test === "failed") {
@@ -372,8 +409,8 @@ export function runAlert(
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** A nightly backup that hasn't started for this long didn't happen. */
-const LATE_MS = 26 * HOUR_MS;
+/** A source without a successful backup started this recently is late. */
+export const LATE_MS = 26 * HOUR_MS;
 
 /**
  * A run still going after this long has stopped somewhere without saying so. Only a source's newest
@@ -403,6 +440,9 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 			continue;
 		}
 		const started = when(run.startedAt);
+		const { lastOk, first } = await runHistory(env.CATALOG, source);
+		// A source that never succeeded counts from its first run.
+		const since = lastOk ?? first ?? run.startedAt;
 		if (run.status === "running" && run.startedAt < now - STUCK_MS) {
 			states.push({
 				source,
@@ -410,12 +450,29 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 				label: "Stuck",
 				detail: `The backup that started ${started} hasn't ended.`,
 			});
+		} else if (run.status === "failed") {
+			states.push({
+				source,
+				late: true,
+				label: "Failed",
+				detail: `The backup that started ${started} failed.`,
+			});
 		} else if (run.startedAt < now - LATE_MS) {
 			states.push({
 				source,
 				late: true,
 				label: "Late",
 				detail: `No backup has started since ${started}.`,
+			});
+		} else if (since < now - LATE_MS) {
+			states.push({
+				source,
+				late: true,
+				label: "Late",
+				detail:
+					lastOk === null
+						? "No backup has succeeded yet."
+						: `No backup has succeeded since ${when(lastOk)}.`,
 			});
 		} else {
 			states.push({
@@ -430,9 +487,10 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 }
 
 /**
- * The alert for backups that didn't happen: a source whose newest run started over LATE_MS ago,
- * or that has none, or whose newest run has been going for over STUCK_MS. A run that fails sends
- * its own alert; this catches the runs that never got that far. It lists the sources on time too.
+ * The alert for backups that didn't happen: a source whose newest run failed, started over LATE_MS
+ * ago or has been going for over STUCK_MS, that has none, or whose newest successful run started
+ * over LATE_MS ago. A run that fails sends its own alert; this also catches the runs that never got
+ * that far, and says again what still fails. It lists the sources on time too.
  * Undefined when every source is on time.
  */
 export async function lateAlert(env: Env, now: number): Promise<Alert | undefined> {
@@ -458,7 +516,7 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 		meta: `Daily check · ${when(now)}`,
 		items,
 		more: {
-			text: "The nightly run didn't start, or stopped part way. The Workflow's instances say which:",
+			text: "The nightly run didn't start, stopped part way, or failed. The Workflow's instances say which:",
 			code: "npx wrangler workflows instances list gateweave-backup",
 		},
 	});
@@ -468,11 +526,54 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 const RETRY_MS = 3 * 24 * HOUR_MS;
 
 /**
+ * Says that the catalog can't be read, straight to the destinations: the catalog is where every
+ * other alert is kept first. It names no error, which the cron's own log has.
+ */
+async function tellWithoutCatalog(env: Env, now: number, send: typeof fetch): Promise<void> {
+	const day = new Date(now).toISOString().slice(0, 10);
+	const alert = compose(`catalog:${day}`, {
+		tone: "bad",
+		heading: "the catalog can't be read",
+		meta: `Daily check · ${when(now)}`,
+		items: [
+			{
+				source: "catalog",
+				label: "Unreadable",
+				tone: "bad",
+				detail: "Whether the backups ran can't be checked, and a run needs the catalog to start.",
+			},
+		],
+		more: {
+			text: "Check the CATALOG database, then the Workflow's instances:",
+			code: "npx wrangler workflows instances list gateweave-backup",
+		},
+	});
+	try {
+		await deliver(alert, readDestinations(env).destinations, new Date(now), send);
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+	}
+}
+
+/**
  * The daily check, from the Worker's cron: alerts when backups are late, and sends again the
  * alerts of the last few days that didn't go, such as one a setting kept back that is now fixed.
  * Throws when one doesn't go, so the cron's run shows as failed.
  */
 export async function checkBackups(env: Env, now: number, send: typeof fetch = fetch) {
+	let ok = false;
+	try {
+		const { reported, ...result } = await check(env, now, send);
+		ok = reported;
+		return result;
+	} finally {
+		await recordJobRun(env.CATALOG, "morning-check", now, ok).catch(() => {
+			console.error("The check's heartbeat couldn't be written.");
+		});
+	}
+}
+
+async function check(env: Env, now: number, send: typeof fetch) {
 	let states: SourceLateness[] = [];
 	let late: Alert | undefined;
 	let configError: ConfigError | undefined;
@@ -480,7 +581,10 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 		states = await sourceLateness(env, now);
 		late = alertForLateness(states, now);
 	} catch (error) {
-		if (!(error instanceof ConfigError)) throw error;
+		if (!(error instanceof ConfigError)) {
+			await tellWithoutCatalog(env, now, send);
+			throw error;
+		}
 		configError = error;
 		const day = new Date(now).toISOString().slice(0, 10);
 		late = sourcesConfigAlert(
@@ -489,8 +593,14 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 			`Daily check · ${when(now)}`,
 		);
 	}
-	if (late) await recordAlert(env.CATALOG, late, now);
-	const due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
+	let due: Alert[];
+	try {
+		if (late) await recordAlert(env.CATALOG, late, now);
+		due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
+	} catch (error) {
+		await tellWithoutCatalog(env, now, send);
+		throw error;
+	}
 	const errors: string[] = [];
 	let busy = 0;
 	for (const alert of due) {
@@ -507,16 +617,19 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 			errors.push(`${alert.key}: ${message}`);
 		}
 	}
-	try {
-		await reportLate(env, states);
-	} catch {
-		// Reporting is beside the check. A row that was queued stays unsent for the next one.
-	}
+	// Reporting is beside the check. A row that was queued stays unsent for the next one, but the
+	// check's heartbeat says that it didn't all go.
+	const reported = await reportLate(env, states).catch(() => false);
 	if (errors.length > 0) throw new Error(`Alerts weren't sent. ${errors.join(" ")}`);
 	if (configError) throw configError;
 	const warning = nowhereWarning(env);
 	if (warning) console.warn(warning);
-	return { late: late !== undefined, sent: due.length - busy, ...(warning && { warning }) };
+	return {
+		late: late !== undefined,
+		sent: due.length - busy,
+		reported,
+		...(warning && { warning }),
+	};
 }
 
 function list(names: string[]): string {

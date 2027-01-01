@@ -135,6 +135,12 @@ A dump that couldn't be read at one moment, because its database kept changing w
 page at a time, says so in its head line, and the `meta` says so too: `"consistent": false` for a
 single database, or `"inconsistent"` with the names of such objects. Neither appears otherwise.
 
+A snapshot of many objects (an app's Durable Objects, a bucket, a KV namespace) is **partial** when
+some of them couldn't be backed up. It holds the others, its `meta` counts only those, and
+`"missing"` in it lists the names or keys of the ones it lacks. A restore of it brings back nothing
+for them: take those from an earlier snapshot without `"missing"`. A full snapshot has no
+`"missing"`.
+
 ## SQLite dumps
 
 D1 and Durable Object databases are dumped to `database.jsonl`: one JSON object per line, in this
@@ -183,7 +189,13 @@ there. What the Worker does, so that pruning is predictable:
 - A policy counts snapshots to keep: the newest `l`, then the newest snapshot of each of the newest
   `d` days, `w` ISO weeks and `m` months that have one, all in UTC. It is written `1l 7d 4w 12m`,
   which is the default. A snapshot kept by any rule stays.
+- Partial snapshots ("Manifests") are counted by the same policy, apart from the full ones, so one
+  never takes a full snapshot's place. A partial one also goes once it is older than every full one
+  kept.
 - Forgetting a snapshot deletes its manifest. Pruning then deletes the chunks no remaining manifest
   names, and only those: it opens every manifest first, and deletes nothing if one doesn't open.
+- A source whose snapshot came out partial is not pruned that night, in the vault or in the copy.
+  While an object keeps failing, nothing of that source is pruned, so its snapshots stay longer than
+  the policy says until the object is fixed or gone.
 - Nothing else writes to the repository while it prunes. A run holds the source's lock from its
   first write to its last.

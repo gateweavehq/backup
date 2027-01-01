@@ -166,9 +166,16 @@ is at this section's end.
   the backup, like a failed restore test, and the `copy` table says why.
 - **Alerts.** A run in which a backup, a restore test or a copy failed ends with an alert, and so does
   one that asks for it (`"alert": true`). The Worker's own cron checks each morning, six hours after
-  the nightly run, that every source's newest backup started in the last 26 hours and hasn't been
-  going for over 5, and alerts if not: that catches the runs that never got far enough to send their
-  own. If `SOURCES` itself can't be read, the run and the morning check alert that setting instead;
+  the nightly run, that every source's newest backup didn't fail, started in the last 26 hours and
+  hasn't been going for over 5, and that one succeeded in the last 26 hours, and alerts if not: that
+  catches the runs that never got far enough to send their own, and says again what still fails. If
+  the catalog itself can't be read, the check sends a plain alert straight to the destinations,
+  without keeping it, and fails. Each destination is tried on its own, so neither a failing one nor a
+  wrong setting of one holds back the other. A source with one object, file or key that can't be
+  backed up still gets a snapshot of the rest, marked partial ([format.md](format.md#manifests)),
+  and fails. What the check can't do is notice that it stopped itself: something outside asks the
+  `JobHealth` entrypoint for that ([deploy.md](deploy.md#watching-it-from-outside)). Its
+  If `SOURCES` itself can't be read, the run and the morning check alert that setting instead;
   the check still retries earlier alerts before its cron fails. An alert goes by email through
   Email Service's binding, as text and as an HTML card with no
   images or links to load, and to a webhook signed as Standard
@@ -185,7 +192,7 @@ is at this section's end.
   events: one signal per source and kind (`backup-failed`, `restore-test-failed`, `backup-late`),
   cleared by the next success. The catalog's `track_signal` table holds what is queued or sent, and
   the events quote no rows, secrets or answers from Track.
-- **Not built:** a page that shows the catalog, so the Worker answers no requests and
+- **Not built:** a page that shows the catalog, so the Worker has no public address and
   the catalog is read with Wrangler; an MCP server for agents to list and check backups; and a
   Deploy to Cloudflare button, since the Worker's configuration is in `apps/worker` and names its
   sources by hand. [deploy.md](deploy.md#what-it-cant-do-yet) has the limits of what is built.

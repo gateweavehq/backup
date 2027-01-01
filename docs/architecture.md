@@ -105,7 +105,8 @@ is at this section's end.
 - **A namespace makes one snapshot too.** A step lists 200 keys with their expirations, then the
   next page starts from KV's cursor. Values are streamed five keys to a step. KV has no version or
   point-in-time read, so every run reads all values and copies a changing namespace as KV answers.
-  Steps seal their results before Workflows persists them. Each value uses a file named for the hash
+  Steps seal their results before Workflows persists them, as a bucket's listing and reading
+  steps do. Each value uses a file named for the hash
   of its key. The commit adds `kv.json` with the original keys, expirations and metadata. A key deleted
   after it was listed is left out.
 - **Cloudflare Workflows** run each backup, one source after another: start, lock, back up, record,

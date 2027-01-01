@@ -2820,7 +2820,7 @@ describe("alerts", () => {
 			expect.stringMatching(new RegExp(`^ {10}Last started ${time}\\.$`)),
 			"",
 			"The nightly run didn't start, stopped part way, or failed. The Workflow's instances say which:",
-			"  npx wrangler workflows instances list gateweave-backup",
+			"  npx wrangler workflows instances list <your Workflow's name>",
 			"",
 			"--",
 			expect.any(String),

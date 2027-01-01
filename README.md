@@ -18,8 +18,9 @@ nothing else: no Durable Objects, no R2, no KV, nothing older, nothing outside y
 Backup is a Worker in your own account that backs up all four every night into an R2 bucket, sealed
 before it leaves with a key only you hold.
 
-Backups are kept under a retention policy you choose, not a plan's fixed window, and a scheduled
-restore test proves each snapshot loads. A copy can go to S3-compatible storage outside Cloudflare,
+Backups are kept under a retention policy you choose, not a plan's fixed window. A scheduled
+restore test proves that a recent snapshot loads, every 30 days by default, and the restore CLI's
+`check --all` tests every snapshot. A copy can go to S3-compatible storage outside Cloudflare,
 and a restore needs only the key, the bucket's objects and one file for Node.js: no Gateweave service,
 and no Worker.
 

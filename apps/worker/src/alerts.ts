@@ -139,17 +139,14 @@ export const NO_DESTINATION =
 	"No alert destination is set, so failed backups, failed restore tests and late backups are kept only in the catalog's alert table. Set ALERT_FROM and ALERT_TO, or ALERT_WEBHOOK_URL and ALERT_WEBHOOK_SECRET: docs/deploy.md, Alerts.";
 
 /**
- * The warning for alerts that have nowhere to go, or undefined when they have somewhere. A setting
- * that is there but wrong is not this: sending refuses it, and the catalog keeps why.
+ * The warning for alerts that have nowhere to go, or undefined when a destination can be used. A
+ * setting that is there but wrong is no destination, and the warning says what is wrong with it.
  */
 export function nowhereWarning(env: AlertSettings): string | undefined {
-	let destinations: Destinations;
-	try {
-		destinations = destinationsOf(env);
-	} catch {
-		return undefined;
-	}
-	return destinations.email || destinations.webhook ? undefined : NO_DESTINATION;
+	const { destinations, wrong } = readDestinations(env);
+	if (destinations.email || destinations.webhook) return undefined;
+	if (wrong.length === 0) return NO_DESTINATION;
+	return `No alert can be sent, so alerts are kept only in the catalog's alert table. ${wrong.map((error) => error.message).join(" ")} See docs/deploy.md, Alerts.`;
 }
 
 /** The webhook's signing secret, as Standard Webhooks writes one: base64, `whsec_` or not. */

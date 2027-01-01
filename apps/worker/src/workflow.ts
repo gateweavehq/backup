@@ -19,6 +19,7 @@ import {
 	KV_INDEX,
 	type KvEntry,
 	kvFile,
+	type Manifest,
 	ObjectHeldError,
 	type ObjectStore,
 	objectFile,
@@ -376,7 +377,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					? await step.do(
 							`${name}: back up`,
 							HEAVY,
-							this.#underLock(name, instance, () => this.#snapshot(source)),
+							this.#underLock(name, instance, () => this.#snapshot(source, id)),
 						)
 					: source.kind === "do"
 						? await this.#snapshotObjects(source, instance, step)
@@ -611,6 +612,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			QUICK,
 			this.#underLock(name, instance, async (): Promise<BackupRecord> => {
 				const repo = await this.#repository(source);
+				const run = `${instance}/${name}`;
+				const made = (await repo.committed(run))?.name;
 				const tables = parts.reduce((sum, part) => sum + part.tables, 0);
 				const rows = parts.reduce((sum, part) => sum + part.rows, 0);
 				const empty = parts.flatMap((part) => part.empty.map((table) => `${part.name}/${table}`));
@@ -625,8 +628,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					...(missing.length > 0 ? { missing } : {}),
 				};
 				const entries = parts.map((part) => part.entry);
-				const warnings = await compareWithLast(repo, { kind: "do", name }, meta);
-				const manifest = await repo.commit({ kind: "do", name }, entries, meta);
+				const warnings = await compareWithLast(repo, { kind: "do", name }, meta, made);
+				const manifest = await repo.commit({ kind: "do", name }, entries, meta, new Date(), run);
 				return {
 					source: name,
 					name: manifest.name,
@@ -789,6 +792,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			HEAVY,
 			this.#underLock(name, instance, async () => {
 				const repo = await this.#repository(source);
+				const made = (await repo.committed(run))?.name;
 				const kept = listed.flatMap(({ object, entry }) => (entry ? [{ object, entry }] : []));
 				const objects = [...kept, ...read].sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
 				const index = await repo.writeFile(
@@ -812,9 +816,9 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 								`The vault had lost stored parts of ${reread} ${reread === 1 ? "object" : "objects"}, so ${reread === 1 ? "it was" : "they were"} read again. Check the vault bucket's lifecycle rules.`,
 							]
 						: []),
-					...(await compareWithLast(repo, { kind: "r2", name }, meta)),
+					...(await compareWithLast(repo, { kind: "r2", name }, meta, made)),
 				];
-				const manifest = await repo.commit({ kind: "r2", name }, files, meta);
+				const manifest = await repo.commit({ kind: "r2", name }, files, meta, new Date(), run);
 				return {
 					source: name,
 					name: manifest.name,
@@ -1010,6 +1014,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			HEAVY,
 			this.#underLock(name, instance, async () => {
 				const repo = await this.#repository(source);
+				const made = (await repo.committed(run))?.name;
 				const entries = read.sort((a, b) => (a.object.key < b.object.key ? -1 : 1));
 				const keys = entries.map(({ object }) => object);
 				const index = await repo.writeFile(KV_INDEX, writeKvIndex(keys));
@@ -1020,8 +1025,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					read: entries.length,
 					...(missing.length > 0 ? { missing } : {}),
 				};
-				const warnings = await compareWithLast(repo, { kind: "kv", name }, meta);
-				const manifest = await repo.commit({ kind: "kv", name }, files, meta);
+				const warnings = await compareWithLast(repo, { kind: "kv", name }, meta, made);
+				const manifest = await repo.commit({ kind: "kv", name }, files, meta, new Date(), run);
 				return {
 					source: name,
 					name: manifest.name,
@@ -1111,7 +1116,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	}
 
 	/** Dumps the source and commits the dump as a snapshot. */
-	async #snapshot(source: D1Source): Promise<BackupRecord> {
+	async #snapshot(source: D1Source, run: string): Promise<BackupRecord> {
 		const binding = (this.env as unknown as Record<string, unknown>)[source.binding];
 		if (!isD1(binding)) {
 			throw new NonRetryableError(
@@ -1119,6 +1124,10 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			);
 		}
 		const repo = await this.#repository(source);
+		// An earlier try got as far as the manifest: the database may have changed since, so the
+		// record is what that snapshot holds.
+		const earlier = await repo.committed(run);
+		if (earlier) return recordFrom(source, earlier);
 		const dump = await writeDump(repo, DUMP_FILE, d1Reader(binding));
 		const { entry, stats } = dump.written;
 		const meta = {
@@ -1128,7 +1137,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			...(dump.stats.consistent ? {} : { consistent: false }),
 		};
 		const warnings = await compareWithLast(repo, { kind: "d1", name: source.name }, meta);
-		const manifest = await repo.commit({ kind: "d1", name: source.name }, [entry], meta);
+		const manifest = await repo.commit(
+			{ kind: "d1", name: source.name },
+			[entry],
+			meta,
+			new Date(),
+			run,
+		);
 		return {
 			source: source.name,
 			name: manifest.name,
@@ -1193,6 +1208,23 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	}
 }
 
+/** The record of a D1 snapshot an earlier try made. */
+function recordFrom(source: D1Source, manifest: Manifest): BackupRecord {
+	const { tables, rows, empty, consistent } = manifest.meta;
+	return {
+		source: source.name,
+		name: manifest.name,
+		created: manifest.created,
+		tables: Number(tables),
+		rows: Number(rows),
+		size: manifest.files.reduce((sum, file) => sum + file.size, 0),
+		// Counted by the try that stored them, which is gone.
+		newBytes: 0,
+		empty: Array.isArray(empty) ? empty.map(String) : [],
+		...(consistent === false && { consistencyWarning: { kind: "d1" as const } }),
+	};
+}
+
 /** A source holding less than this part of what it held is said to have shrunk. */
 const SHRUNK_PART = 0.1;
 /** Below this many, a few rows or objects fewer says nothing. */
@@ -1207,8 +1239,11 @@ async function compareWithLast(
 	repo: Repository,
 	source: { kind: string; name: string },
 	meta: Record<string, unknown>,
+	/** This run's own snapshot from an earlier try, which is not the one before. */
+	made?: string,
 ): Promise<string[]> {
-	const { manifest: last, unopened } = await repo.newestHolding(await repo.snapshots());
+	const before = (await repo.snapshots()).filter((name) => name !== made);
+	const { manifest: last, unopened } = await repo.newestHolding(before);
 	if (!holdsSomething({ source, meta })) {
 		if (!last && !unopened) return [];
 		const what =

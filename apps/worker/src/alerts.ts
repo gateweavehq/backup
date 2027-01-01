@@ -2,7 +2,9 @@ import { toBase64Url } from "@gateweave/backup-core";
 import { type AlertItem, type AlertMessage, renderHtml, renderText, when } from "./alert-message";
 import {
 	alertSent,
+	CUT_OFF,
 	claimAlert,
+	failStuckRuns,
 	firstSeen,
 	markAlertFailed,
 	markAlertSent,
@@ -461,7 +463,10 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 		const { lastOk, first } = await runHistory(env.CATALOG, source);
 		// A source that never succeeded counts from its first run, or from when it was first seen.
 		const since = lastOk ?? Math.min(first ?? run.startedAt, seen);
-		if (run.status === "running" && run.startedAt < now - STUCK_MS) {
+		// One that was cut off never ended, whether or not it is marked as failed by now.
+		const stuck =
+			(run.status === "running" && run.startedAt < now - STUCK_MS) || run.error === CUT_OFF;
+		if (stuck) {
 			states.push({
 				source,
 				late: true,
@@ -636,6 +641,14 @@ async function check(env: Env, now: number, send: typeof fetch) {
 	let late: Alert | undefined;
 	let configError: ConfigError | undefined;
 	try {
+		// A catalog that takes no writes is still read and told about.
+		await failStuckRuns(env.CATALOG, {
+			now,
+			since: now - 2 * 24 * HOUR_MS,
+			before: now - STUCK_MS,
+		}).catch(() => {
+			console.error("Runs that were cut off couldn't be marked.");
+		});
 		states = await sourceLateness(env, now);
 		late = alertForLateness(states, now);
 	} catch (error) {

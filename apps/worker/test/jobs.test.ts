@@ -4,7 +4,7 @@ import { Repository, retainApart } from "@gateweave/backup-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkBackups, deliver, lateAlert, sendAlert } from "../src/alerts";
 import { R2Store } from "../src/bindings";
-import { recordAlert } from "../src/catalog";
+import { failRun, recordAlert } from "../src/catalog";
 import { jobsHealth } from "../src/health";
 import { queueLateSignals, queueRunSignals, sendTrackSignals } from "../src/track";
 
@@ -75,6 +75,35 @@ describe("the morning check", () => {
 		expect((await lateAlert(only("app"), Date.now()))?.text).toContain(
 			"No backup has succeeded since",
 		);
+	});
+
+	it("fails a run that was cut off, and leaves one that holds its lock", async () => {
+		await ran("app", 13 * HOUR, "running");
+		await ran("other", 6 * HOUR, "running");
+		await ran("old", 72 * HOUR, "running");
+		await env.CATALOG.prepare(
+			"INSERT INTO lock (source, holder, until) SELECT source, instance, ?1 FROM run WHERE source = 'other'",
+		)
+			.bind(Date.now() + HOUR)
+			.run();
+		await checkBackups(only("app", "other"), Date.now(), posted()).catch(() => {});
+		const { results } = await env.CATALOG.prepare(
+			"SELECT source, status FROM run ORDER BY source",
+		).all();
+		expect(results).toEqual([
+			{ source: "app", status: "failed" },
+			{ source: "old", status: "running" },
+			{ source: "other", status: "running" },
+		]);
+		// The check still calls it what it is, the next time too.
+		expect((await lateAlert(only("app"), Date.now()))?.text).toContain("Stuck");
+	});
+
+	it("does not turn a run that ended into a failed one", async () => {
+		await ran("app", HOUR, "ok");
+		const run = await env.CATALOG.prepare("SELECT id FROM run").first<string>("id");
+		await failRun(env.CATALOG, { id: run ?? "", at: Date.now(), error: "too late" });
+		expect(await env.CATALOG.prepare("SELECT status FROM run").first("status")).toBe("ok");
 	});
 
 	it("says that the catalog can't be read, then throws", async () => {

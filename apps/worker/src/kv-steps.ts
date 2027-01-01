@@ -35,9 +35,12 @@ export async function kvStep<T>(
 	config: WorkflowStepConfig,
 	work: () => Promise<T>,
 ): Promise<T> {
-	const encoded = await step.do(name, config, async () =>
+	const encoded: unknown = await step.do(name, config, async () =>
 		sealKvStep(keys, run, name, await work()),
 	);
+	// A run under way during an update finishes: a result kept before this step was sealed is read as it
+	// is. A sealed one is always a string, and no step's own answer is.
+	if (typeof encoded !== "string") return encoded as T;
 	const bytes = await open(keys, label(run, name), fromBase64Url(encoded));
 	return JSON.parse(fromUtf8(bytes)) as T;
 }

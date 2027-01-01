@@ -381,7 +381,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					: source.kind === "do"
 						? await this.#snapshotObjects(source, instance, step)
 						: source.kind === "r2"
-							? await this.#snapshotBucket(source, instance, step)
+							? await this.#snapshotBucket(source, instance, step, id)
 							: await this.#snapshotNamespace(source, instance, step, id);
 			snapshot = record.name;
 			consistencyWarning = record.consistencyWarning;
@@ -689,14 +689,20 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		source: R2Source,
 		instance: string,
 		step: WorkflowStep,
+		run: string,
 	): Promise<BackupRecord> {
 		const name = source.name;
+		// Names, sizes and metadata of objects stay sealed in what Workflows keeps of each step.
+		const keysForSteps = await kvStepKeys(this.env.BACKUP_KEY ?? "");
 		const listed: ListedObject[] = [];
 		let unopened: string | undefined;
 		let from: ListFrom | undefined = {};
 		for (let page = 1; from; page++) {
 			const start: ListFrom = from;
-			const found = await step.do(
+			const found = await kvStep(
+				step,
+				keysForSteps,
+				run,
 				`${name}: list ${page}`,
 				HEAVY,
 				this.#underLock(name, instance, () => this.#listBucket(source, start)),
@@ -745,7 +751,10 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
 			try {
 				read.push(
-					...(await step.do(
+					...(await kvStep(
+						step,
+						keysForSteps,
+						run,
 						label,
 						HEAVY,
 						this.#underLock(name, instance, () => this.#readObjects(source, keys)),
@@ -753,7 +762,10 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				);
 			} catch (error) {
 				if (isLockLost(error)) throw error;
-				const salvaged = await step.do(
+				const salvaged = await kvStep(
+					step,
+					keysForSteps,
+					run,
 					`${label}, one at a time`,
 					HEAVY,
 					this.#underLock(name, instance, () =>
@@ -856,7 +868,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				last.object.size === object.size &&
 				last.object.uploaded === object.uploaded;
 			const item: ListedObject = same ? { object, entry: last.entry } : { object };
-			const cost = JSON.stringify(item).length;
+			// In bytes: a sealed answer grows with them.
+			const cost = utf8(JSON.stringify(item)).length;
 			const previous = objects.at(-1);
 			if (previous && bytes + cost > LIST_BYTES) {
 				return { objects, next: { after: previous.object.key }, ...said };

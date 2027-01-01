@@ -1639,6 +1639,35 @@ async function addKv(expiration: number) {
 	await env.CACHE.put("Grüße 🙂", "Grüße", { metadata: { nested: { ok: true } } });
 }
 
+describe("a bucket's step results", () => {
+	it("are sealed before they are kept", async () => {
+		await env.FILES.put("w1/notes.txt", "hello", { customMetadata: { owner: "one" } });
+		const result = await backUp("sealed", { sources: ["files"] }, undefined, async (instance) => {
+			const keys = await kvStepKeys(env.BACKUP_KEY);
+			for (const name of ["files: list 1", "files: back up 1 of 1"]) {
+				const stored = await instance.waitForStepResult({ name });
+				if (typeof stored !== "string") throw new Error("Expected a sealed step result.");
+				const bytes = core.fromBase64Url(stored);
+				expect(fromUtf8(await core.open(keys, `kv-step:sealed/files:${name}`, bytes))).toContain(
+					"w1/notes.txt",
+				);
+			}
+		});
+		expect(result).toMatchObject({ ended: "complete", output: [{ status: "ok", test: "passed" }] });
+	});
+
+	it("still finishes a run whose stored results are not sealed", async () => {
+		await env.FILES.put("w1/notes.txt", "hello");
+		const result = await backUp("unsealed", { sources: ["files"] }, (m) =>
+			m.mockStepResult({ name: "files: list 1" }, { objects: [] }),
+		);
+		expect(result).toMatchObject({ ended: "complete" });
+		const repo = await repository("files");
+		const [name] = await repo.snapshots();
+		expect((await repo.manifest(name ?? "")).meta).toMatchObject({ objects: 0 });
+	});
+});
+
 describe("a KV namespace", () => {
 	it("goes into one snapshot with every key's bytes, expiration and metadata", async () => {
 		const expiration = Math.floor(Date.now() / 1000) + 3600;

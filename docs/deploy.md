@@ -38,12 +38,23 @@ the Workflow's `name` to yours, and put the `database_id` that `d1 create` print
 bun run wrangler d1 migrations apply my-backup --remote
 ```
 
-Lock the bucket, so that nothing can delete or overwrite a backup for 30 days: not a mistake, not a
-bad deploy, and not someone who gets hold of a token.
+Lock the bucket. The first rule keeps every object for 30 days **from its own upload**; the second
+keeps each source's `config.json`, without which its repository doesn't open, for good (here for a
+source named `shop`: add one per source, after its first run).
 
 ```sh
 bun run wrangler r2 bucket lock add my-backup keep-30-days "" --retention-days 30
+bun run wrangler r2 bucket lock add my-backup keep-config-shop shop/config.json --retention-indefinite
 ```
+
+This does not keep every recent backup whole. A snapshot reuses chunks that earlier runs uploaded,
+and a chunk older than 30 days is no longer locked: whoever holds a token that may delete, or a bad
+deploy, can remove it, and the snapshots that use it no longer restore. Anyone who may change the
+lock rules can also remove them. For a backup that survives that, set up
+[a copy outside Cloudflare](#a-copy-outside-cloudflare).
+
+A run that finds `snapshots/` or `data/` in a source's folder but no `config.json` fails instead of
+starting a new repository over them.
 
 Retention still runs under a lock. What it would delete before the lock allows is left for a later
 run, and the catalog counts it as held. Only the store's explicit lock refusal counts that way: a
@@ -214,7 +225,8 @@ and in its log, and so does the daily check. It is a warning: the backups still 
 ### Reporting into Track
 
 Backup can also report into Track's sources and signals: one signal per source and kind for a
-failed backup, a failed restore test and a late backup, cleared by the next success. Connect a
+failed backup, a failed restore test and a late backup, cleared by the next success. The daily check
+also clears those of a source that is no longer in `SOURCES`. Connect a
 `backup` source in Track, put its events endpoint in `TRACK_EVENTS_URL` in `wrangler.jsonc`, and
 its key into the `TRACK_EVENTS_KEY` secret:
 

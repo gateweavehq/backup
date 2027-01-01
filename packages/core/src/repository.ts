@@ -159,7 +159,11 @@ export class Repository {
 		this.config = config;
 	}
 
-	/** Makes a repository in an empty store. Refuses a store that already has one. */
+	/**
+	 * Makes a repository in an empty store. Refuses a store that already has one, and one that holds
+	 * backups without its config.json: a new repository could not open them, and would prune their
+	 * chunks.
+	 */
 	static async init(
 		store: ObjectStore,
 		masterKey: string,
@@ -168,6 +172,13 @@ export class Repository {
 		checkChunkerParams(chunker);
 		if (await store.has(CONFIG_KEY)) {
 			throw new RepositoryError("A repository is already here. Open it instead.");
+		}
+		for (const prefix of ["snapshots/", "data/"]) {
+			for await (const _ of store.list(prefix)) {
+				throw new RepositoryError(
+					`Backups are here under ${prefix}, but config.json is missing. Put it back from a copy.`,
+				);
+			}
 		}
 		const idBytes = crypto.getRandomValues(new Uint8Array(16));
 		const id = toHex(idBytes);

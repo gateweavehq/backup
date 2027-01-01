@@ -26,6 +26,9 @@ node packages/cli/dist/gateweave-backup.mjs --help
 with your key's backup, so a restore doesn't depend on this repository either. The commands below
 run it from where it was copied to, as `node gateweave-backup.mjs`.
 
+Build and copy it again after each update of the Worker: an older CLI may not know what a newer
+backup records, such as that a bucket's snapshot is partial, and then does not say it.
+
 ## The key
 
 The CLI reads the key from `GATEWEAVE_BACKUP_KEY`, from a file (`--key-file <file>`), from stdin

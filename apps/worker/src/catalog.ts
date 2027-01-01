@@ -287,6 +287,39 @@ export async function recordAlert(db: D1Database, alert: Alert, at: number): Pro
 		.run();
 }
 
+/**
+ * Claims an unsent alert until `until`, and says where it went already. Undefined when it has gone,
+ * or another sender's claim hasn't run out yet.
+ */
+export async function claimAlert(
+	db: D1Database,
+	key: string,
+	at: number,
+	until: number,
+): Promise<{ went: string[] } | undefined> {
+	const row = await db
+		.prepare(
+			`UPDATE alert SET sending_until = ?3 WHERE key = ?1 AND sent_at IS NULL
+			AND (sending_until IS NULL OR sending_until <= ?2) RETURNING sent_to`,
+		)
+		.bind(key, at, until)
+		.first<{ sent_to: string | null }>();
+	return row ? { went: row.sent_to ? row.sent_to.split(",") : [] } : undefined;
+}
+
+/** Notes the destinations an alert has reached so far, so a retry leaves them out. */
+export async function noteAlertWent(db: D1Database, key: string, went: string[]): Promise<void> {
+	await db.prepare("UPDATE alert SET sent_to = ?2 WHERE key = ?1").bind(key, went.join(",")).run();
+}
+
+/** Gives up a claim that is still the caller's, so the next try needn't wait for it to run out. */
+export async function releaseAlert(db: D1Database, key: string, until: number): Promise<void> {
+	await db
+		.prepare("UPDATE alert SET sending_until = NULL WHERE key = ?1 AND sending_until = ?2")
+		.bind(key, until)
+		.run();
+}
+
 export async function alertSent(db: D1Database, key: string): Promise<boolean> {
 	const at = await db
 		.prepare("SELECT sent_at FROM alert WHERE key = ?1")
@@ -303,7 +336,9 @@ export async function markAlertSent(
 	at: number,
 ): Promise<void> {
 	await db
-		.prepare("UPDATE alert SET sent_to = ?2, sent_at = ?3, error = NULL WHERE key = ?1")
+		.prepare(
+			"UPDATE alert SET sent_to = ?2, sent_at = ?3, sending_until = NULL, error = NULL WHERE key = ?1",
+		)
 		.bind(key, went.join(","), at)
 		.run();
 }

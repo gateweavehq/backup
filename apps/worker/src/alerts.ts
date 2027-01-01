@@ -2,10 +2,13 @@ import { toBase64Url } from "@gateweave/backup-core";
 import { type AlertItem, type AlertMessage, renderHtml, renderText, when } from "./alert-message";
 import {
 	alertSent,
+	claimAlert,
 	markAlertFailed,
 	markAlertSent,
 	newestRun,
+	noteAlertWent,
 	recordAlert,
+	releaseAlert,
 	unsentAlerts,
 } from "./catalog";
 import { ConfigError, parseSources } from "./sources";
@@ -46,6 +49,16 @@ export interface AlertSettings {
 export class AlertConfigError extends Error {
 	override name = "AlertConfigError";
 }
+
+/** Another sender holds the alert's claim: it sends it, or a later try does once the claim ran out. */
+export class AlertBusyError extends Error {
+	override name = "AlertBusyError";
+}
+
+/** How long a sender keeps an alert to itself. */
+const SEND_LEASE_MS = 60_000;
+/** Well inside the claim, so a webhook that never answers doesn't outlive it. */
+const SEND_TIMEOUT_MS = 10_000;
 
 const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
@@ -128,17 +141,20 @@ function webhookSecret(value: string | undefined): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * Sends an alert everywhere it is set up to go, and says where it went. A destination that fails
- * throws, naming it and Email Service's error code or the webhook's status, never an address.
+ * Sends an alert everywhere it is set up to go that it hasn't reached yet (`before`), and says all
+ * the places it has gone. `note` is told after each send. A destination that fails throws, naming it
+ * and Email Service's error code or the webhook's status, never an address.
  */
 export async function deliver(
 	alert: Alert,
 	destinations: Destinations,
 	at: Date,
 	send: typeof fetch = fetch,
+	before: readonly string[] = [],
+	note: (went: string[]) => Promise<void> = async () => {},
 ): Promise<string[]> {
-	const went: string[] = [];
-	if (destinations.email) {
+	const went = [...before];
+	if (destinations.email && !went.includes("email")) {
 		const { binding, from, to } = destinations.email;
 		try {
 			const { subject, text, html } = alert;
@@ -147,14 +163,18 @@ export async function deliver(
 			throw new Error(`The alert email wasn't sent: ${codeOf(error)}.`);
 		}
 		went.push("email");
+		await note([...went]);
 	}
-	if (destinations.webhook) {
+	if (destinations.webhook && !went.includes("webhook")) {
 		const request = await signedRequest(alert, destinations.webhook, at);
-		const response = await send(request).catch(() => undefined);
+		const response = await send(request, {
+			signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+		}).catch(() => undefined);
 		if (!response?.ok) {
 			throw new Error(`The alert webhook answered ${response ? response.status : "nothing"}.`);
 		}
 		went.push("webhook");
+		await note([...went]);
 	}
 	return went;
 }
@@ -204,8 +224,10 @@ function codeOf(error: unknown): string {
 }
 
 /**
- * Sends an alert the catalog holds, unless it went already, and notes where it went. Safe to
- * repeat, except that an alert sent just before the note was written goes out twice.
+ * Sends an alert the catalog holds, unless it went already, and notes where it went. It is claimed
+ * first, so one sender at a time has it: AlertBusyError when another does. Safe to repeat: a
+ * destination noted as reached is left out. Only one that got it just before the note was written
+ * gets it twice.
  */
 export async function sendAlert(
 	env: Env,
@@ -213,10 +235,28 @@ export async function sendAlert(
 	now: () => number = Date.now,
 	send: typeof fetch = fetch,
 ): Promise<string[]> {
-	if (await alertSent(env.CATALOG, alert.key)) return [];
-	const went = await deliver(alert, destinationsOf(env), new Date(now()), send);
-	await markAlertSent(env.CATALOG, alert.key, went, now());
-	return went;
+	const at = now();
+	const until = at + SEND_LEASE_MS;
+	const claim = await claimAlert(env.CATALOG, alert.key, at, until);
+	if (!claim) {
+		if (await alertSent(env.CATALOG, alert.key)) return [];
+		throw new AlertBusyError("The alert is being sent by another try.");
+	}
+	try {
+		const went = await deliver(
+			alert,
+			destinationsOf(env),
+			new Date(now()),
+			send,
+			claim.went,
+			(soFar) => noteAlertWent(env.CATALOG, alert.key, soFar),
+		);
+		await markAlertSent(env.CATALOG, alert.key, went, now());
+		return went;
+	} catch (error) {
+		await releaseAlert(env.CATALOG, alert.key, until);
+		throw error;
+	}
 }
 
 /** An alert as it is sent: its message as text and as HTML. */
@@ -452,10 +492,16 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 	if (late) await recordAlert(env.CATALOG, late, now);
 	const due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
 	const errors: string[] = [];
+	let busy = 0;
 	for (const alert of due) {
 		try {
 			await sendAlert(env, alert, () => now, send);
 		} catch (error) {
+			// A run is sending it just now. If that fails, it is still unsent tomorrow.
+			if (error instanceof AlertBusyError) {
+				busy += 1;
+				continue;
+			}
 			const message = error instanceof Error ? error.message : String(error);
 			await markAlertFailed(env.CATALOG, alert.key, message);
 			errors.push(`${alert.key}: ${message}`);
@@ -470,7 +516,7 @@ export async function checkBackups(env: Env, now: number, send: typeof fetch = f
 	if (configError) throw configError;
 	const warning = nowhereWarning(env);
 	if (warning) console.warn(warning);
-	return { late: late !== undefined, sent: due.length, ...(warning && { warning }) };
+	return { late: late !== undefined, sent: due.length - busy, ...(warning && { warning }) };
 }
 
 function list(names: string[]): string {

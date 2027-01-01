@@ -44,6 +44,7 @@ import {
 	NO_DESTINATION,
 	nowhereWarning,
 	runAlert,
+	sendAlert,
 } from "../src/alerts";
 import {
 	type BackupService,
@@ -651,6 +652,7 @@ describe("a backup run", () => {
 			sent_to: "",
 			sent_at: expect.any(Number),
 			error: null,
+			sending_until: null,
 		});
 		expect(String(alert?.text).split("\n")).toEqual([
 			"The backup of broken failed.",
@@ -2412,6 +2414,80 @@ describe("alerts", () => {
 		await expect(deliver(ALERT, hook, new Date(), offline)).rejects.toThrow(
 			"The alert webhook answered nothing.",
 		);
+	});
+
+	/** Both destinations, with the webhook answering as `status` says at each call. */
+	function bothDestinations(binding: SendEmail, status: () => number) {
+		const settings = {
+			...env,
+			ALERT_FROM: "backup@example.com",
+			ALERT_TO: "owner@example.com",
+			ALERT_WEBHOOK_URL: "https://hooks.example/",
+			ALERT_WEBHOOK_SECRET: SECRET,
+			EMAIL: binding,
+		} as unknown as Env;
+		let posts = 0;
+		const send = async () => {
+			posts += 1;
+			return new Response(null, { status: status() });
+		};
+		return { settings, send, posts: () => posts };
+	}
+
+	it("mail once however often the webhook fails, and go there when it works again", async () => {
+		const { binding, sent } = mailbox();
+		let status = 500;
+		const { settings, send, posts } = bothDestinations(binding, () => status);
+		await recordAlert(env.CATALOG, ALERT, Date.now());
+
+		for (let tries = 0; tries < 5; tries++) {
+			await expect(sendAlert(settings, ALERT, Date.now, send)).rejects.toThrow("answered 500");
+		}
+		expect(sent).toHaveLength(1);
+		expect(await alerts()).toEqual([expect.objectContaining({ sent_to: "email", sent_at: null })]);
+
+		status = 204;
+		await expect(sendAlert(settings, ALERT, Date.now, send)).resolves.toEqual(["email", "webhook"]);
+		expect(sent).toHaveLength(1);
+		expect(posts()).toBe(6);
+		expect(await alerts()).toEqual([
+			expect.objectContaining({ sent_to: "email,webhook", sent_at: expect.any(Number) }),
+		]);
+	});
+
+	it("go once when two send them at the same time", async () => {
+		const { binding, sent } = mailbox();
+		const { settings, send, posts } = bothDestinations(binding, () => 204);
+		await recordAlert(env.CATALOG, ALERT, Date.now());
+
+		await Promise.allSettled([
+			sendAlert(settings, ALERT, Date.now, send),
+			sendAlert(settings, ALERT, Date.now, send),
+		]);
+		expect(sent).toHaveLength(1);
+		expect(posts()).toBe(1);
+	});
+
+	it("are left to the sender that holds them, and taken over once its claim ran out", async () => {
+		const { binding, sent } = mailbox();
+		const { settings, send } = bothDestinations(binding, () => 204);
+		await recordAlert(env.CATALOG, ALERT, Date.now());
+		const now = Date.now();
+		// A sender that was cut off after its claim.
+		await env.CATALOG.prepare("UPDATE alert SET sending_until = ?1")
+			.bind(now + 60_000)
+			.run();
+
+		await expect(sendAlert(settings, ALERT, () => now, send)).rejects.toThrow("being sent");
+		for (const source of ["app", "broken", "objects", "files", "cache"]) {
+			await startedRun(source, HOUR, "ok");
+		}
+		await expect(checkBackups(settings, now, send)).resolves.toMatchObject({ sent: 0 });
+		expect(sent).toEqual([]);
+
+		await expect(checkBackups(settings, now + 60_000, send)).resolves.toMatchObject({ sent: 1 });
+		expect(sent).toHaveLength(1);
+		expect(await alerts()).toEqual([expect.objectContaining({ sent_to: "email,webhook" })]);
 	});
 
 	it("go out when a run asks for one, though nothing failed", async () => {

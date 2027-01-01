@@ -99,3 +99,28 @@ export function retain(
 		forget: newest.filter((name) => !kept.has(name)),
 	};
 }
+
+/**
+ * As `retain`, with partial snapshots (docs/format.md, "Manifests") counted apart, so one never
+ * takes a full snapshot's place. A partial one also goes once it is older than every full one kept.
+ */
+export function retainApart(
+	names: string[],
+	partial: ReadonlySet<string>,
+	policy: RetentionPolicy,
+): { keep: string[]; forget: string[] } {
+	const full = retain(
+		names.filter((name) => !partial.has(name)),
+		policy,
+	);
+	const oldest = full.keep.at(-1);
+	const rest = retain(
+		names.filter((name) => partial.has(name)),
+		policy,
+	);
+	const kept = rest.keep.filter((name) => oldest === undefined || name > oldest);
+	const keep = [...full.keep, ...kept].sort().reverse();
+	const held = new Set(keep);
+	const forget = [...new Set(names)].filter((name) => !held.has(name));
+	return { keep, forget: forget.sort().reverse() };
+}

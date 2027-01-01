@@ -5,7 +5,7 @@ import {
 	parseS3Url,
 	Repository,
 	type RetentionPolicy,
-	retain,
+	retainApart,
 	S3Bucket,
 } from "@gateweave/backup-core";
 
@@ -158,7 +158,8 @@ export async function pruneCopy(
 	policy: RetentionPolicy,
 ): Promise<CopyPrune> {
 	const copy = await Repository.open(to, masterKey);
-	const { forget } = retain(await copy.snapshots(), policy);
+	const names = await copy.snapshots();
+	const { forget } = retainApart(names, await copy.partialSnapshots(names), policy);
 	let forgotten = 0;
 	let heldSnapshots = 0;
 	for (const name of forget) {

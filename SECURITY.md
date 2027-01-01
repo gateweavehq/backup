@@ -38,6 +38,8 @@ Areas where reports are especially valuable:
 - A source that makes the Worker write to it. Sources are read, never written.
 - Alerts: a webhook's signature that can be forged, or an alert that carries data.
 
-The Worker answers no requests, so it has no public surface of its own. A problem that needs the
+The Worker has no public address, so it has no public surface of its own. Its one answer to
+requests, the `JobHealth` entrypoint, is for a service binding in the same account and names only
+jobs, their ages and their states ([docs/deploy.md](docs/deploy.md#watching-it-from-outside)). A problem that needs the
 attacker to hold the master key, or to deploy code to the account the Worker runs in, is outside
 what Backup can defend against; say so in the report and we will still read it.

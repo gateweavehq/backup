@@ -373,3 +373,68 @@ export async function newestRun(
 		.bind(source)
 		.first();
 }
+
+/** When the source's newest successful run and its first run started; null where it has none. */
+export async function runHistory(
+	db: D1Database,
+	source: string,
+): Promise<{ lastOk: number | null; first: number | null }> {
+	const row = await db
+		.prepare(
+			`SELECT max(CASE WHEN status = 'ok' THEN started_at END) AS lastOk, min(started_at) AS first
+			FROM run WHERE source = ?1`,
+		)
+		.bind(source)
+		.first<{ lastOk: number | null; first: number | null }>();
+	return row ?? { lastOk: null, first: null };
+}
+
+/** How the source's newest restore test went, and when one last passed. */
+export async function testHistory(
+	db: D1Database,
+	source: string,
+): Promise<{ newest: "passed" | "failed" | null; passedAt: number | null }> {
+	const row = await db
+		.prepare(
+			`SELECT
+			(SELECT status FROM restore_test WHERE source = ?1 ORDER BY tested_at DESC LIMIT 1) AS newest,
+			(SELECT max(tested_at) FROM restore_test WHERE source = ?1 AND status = 'passed') AS passedAt`,
+		)
+		.bind(source)
+		.first<{ newest: "passed" | "failed" | null; passedAt: number | null }>();
+	return row ?? { newest: null, passedAt: null };
+}
+
+/** How the source's newest copy outside Cloudflare went. Null if it has none. */
+export async function newestCopy(db: D1Database, source: string): Promise<"ok" | "failed" | null> {
+	return db
+		.prepare("SELECT status FROM copy WHERE source = ?1 ORDER BY copied_at DESC LIMIT 1")
+		.bind(source)
+		.first<"ok" | "failed">("status");
+}
+
+/** Keeps when a job last ran, and whether all of it worked. */
+export async function recordJobRun(
+	db: D1Database,
+	name: string,
+	at: number,
+	ok: boolean,
+): Promise<void> {
+	await db
+		.prepare(
+			`INSERT INTO job_run (name, ran_at, ok) VALUES (?1, ?2, ?3)
+			ON CONFLICT (name) DO UPDATE SET ran_at = excluded.ran_at, ok = excluded.ok`,
+		)
+		.bind(name, at, ok ? 1 : 0)
+		.run();
+}
+
+export async function jobRun(
+	db: D1Database,
+	name: string,
+): Promise<{ ranAt: number; ok: number } | null> {
+	return db
+		.prepare("SELECT ran_at AS ranAt, ok FROM job_run WHERE name = ?1")
+		.bind(name)
+		.first<{ ranAt: number; ok: number }>();
+}

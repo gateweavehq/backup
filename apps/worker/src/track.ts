@@ -174,12 +174,12 @@ export async function queueLateSignals(
 	);
 }
 
-/** The rows waiting to go to Track, oldest first. */
+/** The rows waiting to go to Track: those that haven't failed first, then oldest first. */
 async function unsentTrackSignals(db: D1Database): Promise<TrackSignal[]> {
 	const { results } = await db
 		.prepare(
 			`SELECT * FROM track_signal WHERE sent_at IS NULL AND (sending_until IS NULL OR sending_until <= ?1)
-			ORDER BY changed_at, key LIMIT 20`,
+			ORDER BY error IS NOT NULL, changed_at, key LIMIT 20`,
 		)
 		.bind(Date.now())
 		.all<TrackSignal>();
@@ -270,27 +270,31 @@ export async function sendTrackSignals(
 	return { sent, failed };
 }
 
+/** Whether reporting is set up. A half or wrong setting is said in the log, and reports nothing. */
+function reports(env: TrackEnv): boolean {
+	try {
+		return trackOf(env) !== undefined;
+	} catch (error) {
+		console.warn(error instanceof Error ? error.message : String(error));
+		return false;
+	}
+}
+
 /** Queue and send a run's signals when reporting is set up; unset or wrong settings change nothing. */
 export async function reportRun(env: TrackEnv, results: SourceResult[]): Promise<void> {
-	try {
-		if (!trackOf(env)) return;
-	} catch {
-		return;
-	}
+	if (!reports(env)) return;
 	await queueRunSignals(env.CATALOG, results, Date.now());
 	await sendTrackSignals(env);
 }
 
-/** Queue and send the daily check's late signals under the same rule. */
+/**
+ * Queue and send the daily check's late signals under the same rule. False when a signal didn't go.
+ */
 export async function reportLate(
 	env: TrackEnv,
 	states: { source: string; late: boolean; detail: string }[],
-): Promise<void> {
-	try {
-		if (!trackOf(env)) return;
-	} catch {
-		return;
-	}
+): Promise<boolean> {
+	if (!reports(env)) return true;
 	await queueLateSignals(env.CATALOG, states, Date.now());
-	await sendTrackSignals(env);
+	return (await sendTrackSignals(env)).failed === 0;
 }

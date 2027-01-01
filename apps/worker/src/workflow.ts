@@ -25,7 +25,7 @@ import {
 	Repository,
 	RepositoryError,
 	readBucketIndex,
-	retain,
+	retainApart,
 	S3Error,
 	SealError,
 	type SqlReader,
@@ -114,6 +114,24 @@ export interface SourceResult {
 
 interface BackupRecord extends SnapshotRecord {
 	consistencyWarning?: SourceResult["consistencyWarning"];
+	/** What couldn't be backed up, by name: the snapshot is partial. */
+	missing?: string[];
+}
+
+/** What a prune left and did. */
+interface Pruned {
+	remaining: string[];
+	heldSnapshots: number;
+	deleted: number;
+	held: number;
+}
+
+/** What came back from a batch whose items were tried one at a time. */
+interface Salvaged<T> {
+	done: T[];
+	failed: string[];
+	/** Why the first of them failed. */
+	reason: string;
 }
 
 /** Catalog writes are small, and D1 hiccups pass. */
@@ -320,6 +338,15 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		);
 		let snapshot: string | undefined;
 		let consistencyWarning: SourceResult["consistencyWarning"];
+		let test: RestoreTestResult | undefined;
+		let copy: CopyResult | undefined;
+		const outcome = () => ({
+			...(consistencyWarning && { consistencyWarning }),
+			...(test && { test: test.passed ? ("passed" as const) : ("failed" as const) }),
+			...(test?.error && { testError: test.error }),
+			...(copy && { copy: copy.ok ? ("ok" as const) : ("failed" as const) }),
+			...(copy?.error && { copyError: copy.error }),
+		});
 		try {
 			await step.do(`${name}: lock`, QUICK, async () => {
 				if (!(await takeLock(db, name, instance, Date.now()))) {
@@ -342,30 +369,37 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			consistencyWarning = record.consistencyWarning;
 			await step.do(`${name}: record`, QUICK, () => recordSnapshot(db, id, record));
 			const made = record.name;
-			const pruned = await step.do(
-				`${name}: prune`,
-				HEAVY,
-				this.#underLock(name, instance, () => this.#prune(source, made)),
-			);
+			// A partial snapshot prunes nothing. A failed prune still leaves the snapshot to test.
+			let pruned: Pruned | undefined;
+			let pruneFailure: string | undefined;
+			if (!record.missing) {
+				try {
+					pruned = await step.do(
+						`${name}: prune`,
+						HEAVY,
+						this.#underLock(name, instance, () => this.#prune(source, made)),
+					);
+				} catch (error) {
+					if (isLockLost(error)) throw error;
+					pruneFailure = describe(error);
+				}
+			}
 			// After the prune and under the lock, so the test also proves the prune left what it needs.
-			const test = await this.#testIfDue(id, name, instance, made, step, force);
+			test = await this.#testIfDue(id, name, instance, made, step, force);
 			// Still under the lock, so the vault doesn't change while it is copied.
-			const copy = await this.#copyIfSet(id, source, instance, step);
+			copy = await this.#copyIfSet(id, source, instance, step, !record.missing);
+			if (record.missing) throw new Error(partialReason(source, record));
+			if (!pruned) throw new Error(pruneFailure);
+			const done = pruned;
 			await step.do(`${name}: finish`, QUICK, async () => {
 				const finished = await finishRun(
 					db,
-					{ id, source: name, at: Date.now(), ...pruned },
+					{ id, source: name, at: Date.now(), ...done },
 					instance,
 				);
 				if (finished === "lost") throw new NonRetryableError(`Lost the lock for ${name}.`);
 			});
-			const result: SourceResult = { source: name, status: "ok", snapshot };
-			if (consistencyWarning) result.consistencyWarning = consistencyWarning;
-			if (test) result.test = test.passed ? "passed" : "failed";
-			if (test?.error) result.testError = test.error;
-			if (copy) result.copy = copy.ok ? "ok" : "failed";
-			if (copy?.error) result.copyError = copy.error;
-			return result;
+			return { source: name, status: "ok", snapshot, ...outcome() };
 		} catch (error) {
 			const reason = describe(error);
 			const message = snapshot ? `Snapshot ${snapshot} was made, but then: ${reason}` : reason;
@@ -378,7 +412,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 				status: "failed",
 				snapshot,
 				error: message,
-				...(consistencyWarning && { consistencyWarning }),
+				...outcome(),
 			};
 		}
 	}
@@ -443,6 +477,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		source: Source,
 		instance: string,
 		step: WorkflowStep,
+		prune: boolean,
 	): Promise<CopyResult | undefined> {
 		const name = source.name;
 		const result: CopyResult = { source: name, ok: true, objects: 0, bytes: 0 };
@@ -473,16 +508,18 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					if (progress.done) break;
 					if (progress.copied === 0) throw new Error("A copy step copied nothing.");
 				}
-				result.prune = await step.do(
-					`${name}: copy prune`,
-					HEAVY,
-					this.#underLock(name, instance, () =>
-						copying(() => {
-							const policy = setting(() => parseRetention(this.env.RETENTION));
-							return pruneCopy(this.#copyOf(name), this.env.BACKUP_KEY, policy);
-						}),
-					),
-				);
+				if (prune) {
+					result.prune = await step.do(
+						`${name}: copy prune`,
+						HEAVY,
+						this.#underLock(name, instance, () =>
+							copying(() => {
+								const policy = setting(() => parseRetention(this.env.RETENTION));
+								return pruneCopy(this.#copyOf(name), this.env.BACKUP_KEY, policy);
+							}),
+						),
+					);
+				}
 			} catch (error) {
 				if (isLockLost(error)) throw error;
 				Object.assign(result, { ok: false, error: describe(error) });
@@ -517,16 +554,38 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			batches.push(names.slice(i, i + OBJECTS_PER_STEP));
 		}
 		const parts: ObjectPart[] = [];
+		const missing: string[] = [];
+		let reason = "";
 		for (const [i, batch] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			parts.push(
-				...(await step.do(
-					label,
+			try {
+				parts.push(
+					...(await step.do(
+						label,
+						HEAVY,
+						this.#underLock(name, instance, () => this.#dumpObjects(source, batch)),
+					)),
+				);
+			} catch (error) {
+				if (isLockLost(error)) throw error;
+				const salvaged = await step.do(
+					`${label}, one at a time`,
 					HEAVY,
-					this.#underLock(name, instance, () => this.#dumpObjects(source, batch)),
-				)),
-			);
+					this.#underLock(name, instance, () =>
+						oneAtATime(
+							batch,
+							(object) => object,
+							(object) => this.#dumpObjects(source, [object]),
+						),
+					),
+				);
+				parts.push(...salvaged.done);
+				missing.push(...salvaged.failed);
+				reason ||= salvaged.reason;
+			}
 		}
+		// A snapshot with nothing in it would pass for a backup.
+		if (missing.length > 0 && parts.length === 0) throw new Error(reason);
 		return step.do(
 			`${name}: commit`,
 			QUICK,
@@ -543,6 +602,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					empty,
 					// Objects that kept changing while they were read a page at a time.
 					...(inconsistent.length > 0 ? { inconsistent } : {}),
+					...(missing.length > 0 ? { missing } : {}),
 				};
 				const entries = parts.map((part) => part.entry);
 				const manifest = await repo.commit({ kind: "do", name }, entries, meta);
@@ -559,6 +619,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					...(inconsistent.length > 0 && {
 						consistencyWarning: { kind: "do", affectedObjects: inconsistent.length },
 					}),
+					...(missing.length > 0 && { missing }),
 				};
 			}),
 		);
@@ -606,7 +667,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		source: R2Source,
 		instance: string,
 		step: WorkflowStep,
-	): Promise<SnapshotRecord> {
+	): Promise<BackupRecord> {
 		const name = source.name;
 		const listed: ListedObject[] = [];
 		let from: ListFrom | undefined = {};
@@ -635,15 +696,38 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		}
 		if (batch.length > 0) batches.push(batch);
 		const read: ReadObject[] = [];
+		const missing: string[] = [];
+		let reason = "";
 		for (const [i, keys] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			read.push(
-				...(await step.do(
-					label,
+			try {
+				read.push(
+					...(await step.do(
+						label,
+						HEAVY,
+						this.#underLock(name, instance, () => this.#readObjects(source, keys)),
+					)),
+				);
+			} catch (error) {
+				if (isLockLost(error)) throw error;
+				const salvaged = await step.do(
+					`${label}, one at a time`,
 					HEAVY,
-					this.#underLock(name, instance, () => this.#readObjects(source, keys)),
-				)),
-			);
+					this.#underLock(name, instance, () =>
+						oneAtATime(
+							keys,
+							(key) => key,
+							(key) => this.#readObjects(source, [key]),
+						),
+					),
+				);
+				read.push(...salvaged.done);
+				missing.push(...salvaged.failed);
+				reason ||= salvaged.reason;
+			}
+		}
+		if (missing.length > 0 && read.length === 0 && listed.every(({ entry }) => !entry)) {
+			throw new Error(reason);
 		}
 		return step.do(
 			`${name}: commit`,
@@ -662,6 +746,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					bytes: objects.reduce((sum, { object }) => sum + object.size, 0),
 					read: read.length,
 					reused: kept.length,
+					...(missing.length > 0 ? { missing } : {}),
 				};
 				const manifest = await repo.commit({ kind: "r2", name }, files, meta);
 				return {
@@ -674,6 +759,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					size: files.reduce((sum, file) => sum + file.size, 0),
 					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
 					empty: [],
+					...(missing.length > 0 && { missing }),
 				};
 			}),
 		);
@@ -778,7 +864,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 		instance: string,
 		step: WorkflowStep,
 		run: string,
-	): Promise<SnapshotRecord> {
+	): Promise<BackupRecord> {
 		const name = source.name;
 		const keysForSteps = await kvStepKeys(this.env.BACKUP_KEY ?? "");
 		const listed: ListedKvKey[] = [];
@@ -801,19 +887,43 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			batches.push(listed.slice(i, i + KV_READ_KEYS));
 		}
 		const read: ReadKey[] = [];
+		const missing: string[] = [];
+		let reason = "";
 		for (const [i, keys] of batches.entries()) {
 			const label = `${name}: back up ${i + 1} of ${batches.length}`;
-			read.push(
-				...(await kvStep(
+			try {
+				read.push(
+					...(await kvStep(
+						step,
+						keysForSteps,
+						run,
+						label,
+						HEAVY,
+						this.#underLock(name, instance, () => this.#readKeys(source, keys)),
+					)),
+				);
+			} catch (error) {
+				if (isLockLost(error)) throw error;
+				const salvaged = await kvStep(
 					step,
 					keysForSteps,
 					run,
-					label,
+					`${label}, one at a time`,
 					HEAVY,
-					this.#underLock(name, instance, () => this.#readKeys(source, keys)),
-				)),
-			);
+					this.#underLock(name, instance, () =>
+						oneAtATime(
+							keys,
+							(key) => key.key,
+							(key) => this.#readKeys(source, [key]),
+						),
+					),
+				);
+				read.push(...salvaged.done);
+				missing.push(...salvaged.failed);
+				reason ||= salvaged.reason;
+			}
 		}
+		if (missing.length > 0 && read.length === 0) throw new Error(reason);
 		return step.do(
 			`${name}: commit`,
 			HEAVY,
@@ -827,6 +937,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					objects: entries.length,
 					bytes: entries.reduce((sum, { object }) => sum + object.size, 0),
 					read: entries.length,
+					...(missing.length > 0 ? { missing } : {}),
 				};
 				const manifest = await repo.commit({ kind: "kv", name }, files, meta);
 				return {
@@ -839,6 +950,7 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 					size: files.reduce((sum, file) => sum + file.size, 0),
 					newBytes: read.reduce((sum, item) => sum + item.newBytes, index.stats.newBytes),
 					empty: [],
+					...(missing.length > 0 && { missing }),
 				};
 			}),
 		);
@@ -950,10 +1062,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 	 * Lets go of the snapshots the policy no longer keeps, then of the chunks only they used. The
 	 * snapshot this run made always stays, whatever a clock that went back says about its age.
 	 */
-	async #prune(source: Source, made: string) {
+	async #prune(source: Source, made: string): Promise<Pruned> {
 		const policy = setting(() => parseRetention(this.env.RETENTION));
 		const repo = await this.#repository(source);
-		const forget = retain(await repo.snapshots(), policy).forget.filter((name) => name !== made);
+		const names = await repo.snapshots();
+		const partial = await repo.partialSnapshots(names);
+		const forget = retainApart(names, partial, policy).forget.filter((name) => name !== made);
 		let heldSnapshots = 0;
 		for (const name of forget) {
 			// A locked bucket keeps a manifest until its retention period ends; the next run tries again.
@@ -988,6 +1102,41 @@ export class BackupWorkflow extends WorkflowEntrypoint<Env, BackupParams | undef
 			throw error;
 		}
 	}
+}
+
+/**
+ * Tries a failed batch's items one at a time, so that one that can't be backed up doesn't take the
+ * others with it.
+ */
+async function oneAtATime<I, T>(
+	items: I[],
+	nameOf: (item: I) => string,
+	read: (item: I) => Promise<T[]>,
+): Promise<Salvaged<T>> {
+	const salvaged: Salvaged<T> = { done: [], failed: [], reason: "" };
+	for (const item of items) {
+		try {
+			salvaged.done.push(...(await read(item)));
+		} catch (error) {
+			salvaged.failed.push(nameOf(item));
+			salvaged.reason ||= describe(error);
+		}
+	}
+	return salvaged;
+}
+
+/**
+ * Why a partial snapshot fails its source. An app's objects are named; a bucket's and a namespace's
+ * keys are data, which only the sealed manifest names.
+ */
+function partialReason(source: Source, record: BackupRecord): string {
+	const missing = record.missing ?? [];
+	const all = missing.length + (record.objects ?? 0);
+	const named =
+		source.kind === "do"
+			? ` Not in it: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? " and more" : ""}.`
+			: "";
+	return `${missing.length} of ${all} objects couldn't be backed up, so the snapshot is partial and nothing was pruned. Its manifest names them.${named}`;
 }
 
 /**

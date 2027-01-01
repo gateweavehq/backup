@@ -279,6 +279,27 @@ export class Repository {
 	}
 
 	/**
+	 * Which of these snapshots are partial: their manifest names objects that couldn't be backed up.
+	 * One whose manifest doesn't open counts as full: `prune()` refuses it anyway.
+	 */
+	async partialSnapshots(names: string[]): Promise<Set<string>> {
+		const partial = new Set<string>();
+		for (const name of names) {
+			try {
+				const { missing } = (await this.manifest(name)).meta;
+				if (Array.isArray(missing) && missing.length > 0) partial.add(name);
+			} catch (error) {
+				const unreadable =
+					error instanceof RepositoryError ||
+					error instanceof SealError ||
+					error instanceof SyntaxError;
+				if (!unreadable) throw error;
+			}
+		}
+		return partial;
+	}
+
+	/**
 	 * Deletes a snapshot's manifest. Its chunks stay until `prune()`, so a snapshot forgotten by
 	 * mistake can still be found in a copy of the store until then.
 	 */

@@ -222,9 +222,35 @@ bun run wrangler secret put TRACK_EVENTS_KEY   # the source key, gws_...
 ```
 
 Both are optional together: unset, nothing is queued or sent. A wrong pair is ignored rather than
-stopping backups. Events name the source and step and quote no backed-up row, Track answer or key;
+stopping backups, and the log warns about it. Events name the source and step and quote no backed-up row, Track answer or key;
 the key goes only in the Authorization header. One that couldn't go is kept in the catalog's
 `track_signal` table and tried again by the daily check.
+
+## Watching it from outside
+
+The daily check runs in this Worker, so it can't tell anyone that the Worker or its cron stopped.
+The `JobHealth` entrypoint answers `GET /health/jobs` from the catalog for a Worker in the same
+account that has a service binding to it:
+
+```jsonc
+"services": [{ "binding": "BACKUP_HEALTH", "service": "gateweave-backup", "entrypoint": "JobHealth" }]
+```
+
+```json
+{ "ok": false, "jobs": [{ "name": "nightly-backup", "ageMinutes": 1840, "state": "late" }] }
+```
+
+It answers 200 when every job is `ok` and 503 otherwise, cached for at most 60 seconds, and an
+empty list when the catalog or `SOURCES` can't be read. It names jobs only, never a source.
+
+| Job              | `failed`                                          | `late`                                           |
+| ---------------- | ------------------------------------------------- | ------------------------------------------------ |
+| `nightly-backup` | A source's newest run, or its newest copy, failed | A source has had no successful run for 26 hours  |
+| `morning-check`  | The check threw, or a Track signal didn't go      | It hasn't run for 48 hours and 15 minutes        |
+| `restore-test`   | A source's newest restore test failed             | No pass for twice `RESTORE_TEST_DAYS` and 15 min |
+
+`ageMinutes` is the time since the run, the check or the passed test that is furthest back. After
+the first deploy, `morning-check` is late until the check has run once.
 
 ## Retention
 

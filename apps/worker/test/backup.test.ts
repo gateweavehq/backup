@@ -2492,8 +2492,15 @@ describe("alerts", () => {
 		expect(nowhereWarning({ ...email, EMAIL: binding })).toBeUndefined();
 		const webhook = { ALERT_WEBHOOK_URL: "https://hooks.example/", ALERT_WEBHOOK_SECRET: SECRET };
 		expect(nowhereWarning(webhook)).toBeUndefined();
-		// A wrong setting is refused when sending, and the catalog keeps why: not this warning.
-		expect(nowhereWarning({ ALERT_WEBHOOK_URL: "hooks.example" })).toBeUndefined();
+		// A half-set or wrong destination is none: the warning says what is wrong with it.
+		expect(nowhereWarning({ ALERT_TO: "owner@example.com" })).toContain(
+			"Email alerts need both ALERT_FROM and ALERT_TO.",
+		);
+		expect(nowhereWarning({ ALERT_WEBHOOK_URL: "hooks.example" })).toContain(
+			"ALERT_WEBHOOK_URL isn't a URL.",
+		);
+		// One that works is somewhere to go, whatever is wrong with the other.
+		expect(nowhereWarning({ ...webhook, ALERT_TO: "owner@example.com" })).toBeUndefined();
 
 		// The test Worker sets no destination, like a deploy that follows the Quick start without
 		// its alert step. A warning, not a refusal: the run still completes.

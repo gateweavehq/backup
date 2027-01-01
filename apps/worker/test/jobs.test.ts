@@ -77,6 +77,19 @@ describe("the morning check", () => {
 		);
 	});
 
+	it("tells of the same lateness again for each further week it lasts", async () => {
+		await ran("app", 30 * HOUR, "ok");
+		await seen("source:never", 30 * HOUR);
+		const key = async (days: number) =>
+			(await lateAlert(only("app", "never"), Date.now() + days * 24 * HOUR))?.key;
+		const first = await key(0);
+		expect(await key(6)).toBe(first);
+		const second = await key(8);
+		expect(second).not.toBe(first);
+		expect(await key(13)).toBe(second);
+		expect(await key(15)).not.toBe(second);
+	});
+
 	it("fails a run that was cut off, and leaves one that holds its lock", async () => {
 		await ran("app", 13 * HOUR, "running");
 		await ran("other", 6 * HOUR, "running");

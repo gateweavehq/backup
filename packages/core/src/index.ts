@@ -1,6 +1,7 @@
 export * from "./bucket";
 export * from "./bytes";
 export * from "./cdc";
+export * from "./in-order";
 export * from "./keys";
 export * from "./kv";
 export * from "./repository";

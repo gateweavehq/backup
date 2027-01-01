@@ -175,6 +175,10 @@ export class R2Store implements ObjectStore {
 		} while (cursor);
 	}
 
+	async deleteMany(keys: string[]) {
+		await this.#bucket.delete(keys.map((key) => this.#prefix + key));
+	}
+
 	async delete(key: string) {
 		try {
 			await this.#bucket.delete(this.#prefix + key);

@@ -9,6 +9,11 @@ export interface ObjectStore {
 	/** Every key under `prefix`, in no promised order. */
 	list(prefix: string): AsyncIterable<string>;
 	delete(key: string): Promise<void>;
+	/**
+	 * Deletes up to 1,000 objects in one request, where the store can. It may fail for all of them
+	 * because of one: the caller then deletes them one by one.
+	 */
+	deleteMany?(keys: string[]): Promise<void>;
 }
 
 /** Deleting this object is refused because a store lock or retention rule still keeps it. */

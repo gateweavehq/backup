@@ -15,6 +15,7 @@ import {
 	describeStatement,
 	type FileEntry,
 	ident,
+	inOrder,
 	isDumpFile,
 	keyOf,
 	type Manifest,
@@ -277,10 +278,14 @@ export async function checkSnapshot(repo: Repository, name: string): Promise<Che
 	try {
 		const manifest = await repo.manifest(name);
 		const result: CheckResult = { name, ok: true, bytes: 0 };
-		for (const entry of manifest.files) {
-			if (isDumpFile(entry.path)) continue;
-			for await (const chunk of verified(repo, entry)) bytes += chunk.length;
-		}
+		await inOrder(
+			manifest.files.filter((entry) => !isDumpFile(entry.path)),
+			AT_ONCE,
+			async (entry) => {
+				for await (const chunk of verified(repo, entry)) bytes += chunk.length;
+			},
+			() => {},
+		);
 		const dumps = dumpsOf(manifest);
 		if (ofObjects(manifest)) result.objects = dumps.length;
 		if (dumps.length > 0 || ofObjects(manifest)) Object.assign(result, { tables: 0, rows: 0 });
@@ -395,6 +400,9 @@ export async function restoreSnapshot(
 	}
 }
 
+/** How many objects a check or a restore reads and writes at a time. */
+const AT_ONCE = 8;
+
 /** What a disk says when it takes no file under a name, though it would under another. */
 const NAME_ERRORS = new Set(["ENAMETOOLONG", "ENOTDIR", "EISDIR", "EEXIST", "EINVAL"]);
 
@@ -445,29 +453,35 @@ async function restoreFiles(
 		});
 	};
 	try {
-		for (const { entry, there, ...plan } of plans) {
-			let place = plan.place;
-			let target = join(folder, ...place.path.split("/"));
-			if (there) report.kept.push(target);
-			else {
-				try {
-					await write(entry, target);
-				} catch (error) {
-					const code = (error as { code?: unknown })?.code;
-					if (place.why || !entry.path.startsWith(BUCKET_DIR) || !NAME_ERRORS.has(String(code))) {
-						throw error;
+		await inOrder(
+			plans,
+			AT_ONCE,
+			async ({ entry, there, ...plan }) => {
+				let place = plan.place;
+				let target = join(folder, ...place.path.split("/"));
+				if (!there) {
+					try {
+						await write(entry, target);
+					} catch (error) {
+						const code = (error as { code?: unknown })?.code;
+						if (place.why || !entry.path.startsWith(BUCKET_DIR) || !NAME_ERRORS.has(String(code))) {
+							throw error;
+						}
+						place = renamed(entry.path, `this disk takes no such name (${String(code)})`);
+						target = join(folder, ...place.path.split("/"));
+						await write(entry, target);
 					}
-					place = renamed(entry.path, `this disk takes no such name (${String(code)})`);
-					target = join(folder, ...place.path.split("/"));
-					await write(entry, target);
 				}
-				report.written.push(target);
-			}
-			if (place.why) {
-				const named = keyOf(entry.path) ?? entry.path;
-				report.renamed.push({ name: named, file: place.path, why: place.why });
-			}
-		}
+				return { place, target };
+			},
+			({ place, target }, { entry, there }) => {
+				(there ? report.kept : report.written).push(target);
+				if (place.why) {
+					const named = keyOf(entry.path) ?? entry.path;
+					report.renamed.push({ name: named, file: place.path, why: place.why });
+				}
+			},
+		);
 	} catch (error) {
 		const whole = report.written.length + report.kept.length;
 		if (whole === 0) throw error;
@@ -665,24 +679,29 @@ export async function restoreToBucket(
 	};
 	const lowered = new Set<string>();
 	try {
-		for (const { object, entry, headers } of plans) {
-			const placed = await target.create({
-				key: object.key,
-				size: entry.size,
-				sha256: entry.sha256,
-				headers,
-				body: () => verified(repo, entry),
-			});
-			if (placed === "created") {
-				report.created.push(object.key);
-				report.bytes += entry.size;
-				if (!plain(object.http.contentDisposition ?? "")) report.rewritten.push(object.key);
-				for (const name of Object.keys(object.custom)) {
-					if (name !== name.toLowerCase()) lowered.add(name);
-				}
-			} else report.there.push(object.key);
-			done?.(object.key, placed);
-		}
+		await inOrder(
+			plans,
+			AT_ONCE,
+			({ object, entry, headers }) =>
+				target.create({
+					key: object.key,
+					size: entry.size,
+					sha256: entry.sha256,
+					headers,
+					body: () => verified(repo, entry),
+				}),
+			(placed, { object, entry }) => {
+				if (placed === "created") {
+					report.created.push(object.key);
+					report.bytes += entry.size;
+					if (!plain(object.http.contentDisposition ?? "")) report.rewritten.push(object.key);
+					for (const name of Object.keys(object.custom)) {
+						if (name !== name.toLowerCase()) lowered.add(name);
+					}
+				} else report.there.push(object.key);
+				done?.(object.key, placed);
+			},
+		);
 	} catch (error) {
 		const put = report.created.length;
 		if (put === 0) throw error;

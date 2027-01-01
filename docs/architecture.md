@@ -169,7 +169,8 @@ is at this section's end.
   one that asks for it (`"alert": true`). The Worker's own cron checks each morning, six hours after
   the nightly run, that every source's newest backup didn't fail, started in the last 26 hours and
   hasn't been going for over 5, and that one succeeded in the last 26 hours, and alerts if not: that
-  catches the runs that never got far enough to send their own, and says again what still fails. A
+  catches the runs that never got far enough to send their own. A failed run is left to its own alert,
+  and a lateness is alerted once, not every day it lasts. A
   source that has never run isn't late before its first turn: the catalog keeps when it was first
   seen. If
   the catalog itself can't be read, the check sends a plain alert straight to the destinations,
@@ -183,7 +184,10 @@ is at this section's end.
   Email Service's binding, as text and as an HTML card with no
   images or links to load, and to a webhook signed as Standard
   Webhooks signs one, whichever are set up. It is written to the catalog under its key
-  (`run:<instance>` or `late:<day>`) before it is sent. Each destination is noted right after it got
+  (`run:<instance>`, or `late:` and what is late since when) before it is sent. With no destination set
+  up it stays unsent. The check sends at most ten at a time, and only those still so: it drops an
+  older late alert, a run's failures that a later run put right or told of anew, and all but the
+  newest of the run alerts that tell of no failure (`sent_to` is then `superseded`). Each destination is noted right after it got
   the alert, so a retry sends only to the others, and the alert is marked gone once all have it. A
   sender claims it for a minute first, so a run and the morning check can't both send it; a claim
   that was cut off runs out and the next try takes it over. A destination can still get it twice if

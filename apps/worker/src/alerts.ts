@@ -529,7 +529,7 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 		items,
 		more: {
 			text: "The nightly run didn't start, stopped part way, or failed. The Workflow's instances say which:",
-			code: "npx wrangler workflows instances list gateweave-backup",
+			code: "npx wrangler workflows instances list <your Workflow's name>",
 		},
 	});
 }
@@ -554,7 +554,7 @@ async function tellWithoutCatalog(env: Env, now: number, send: typeof fetch): Pr
 		],
 		more: {
 			text: "Check the CATALOG database, then the Workflow's instances:",
-			code: "npx wrangler workflows instances list gateweave-backup",
+			code: "npx wrangler workflows instances list <your Workflow's name>",
 		},
 	});
 	try {

@@ -327,6 +327,10 @@ export function sourcesConfigAlert(key: string, error: string, meta: string): Al
 	});
 }
 
+/** What a run's heading says when it warns, and when it has nothing to tell. */
+const WITH_A_WARNING = "with a warning";
+const ALL_MADE = "every backup was made";
+
 /** The alert for a run with a failure or warning, or that asked for one. */
 export function runAlert(
 	instance: string,
@@ -399,12 +403,12 @@ export function runAlert(
 	const testAlert = asked && problems.length === 0 && !warned;
 	const heading =
 		problems.length > 0
-			? problems.join(", and ")
+			? `${problems.join(", and ")}${warned ? `, ${WITH_A_WARNING}` : ""}`
 			: unverified
 				? "point-in-time consistency was not verified"
 				: warned
-					? "a backup was made, with a warning"
-					: "every backup was made";
+					? `a backup was made, ${WITH_A_WARNING}`
+					: ALL_MADE;
 	const message: AlertMessage = {
 		tone: problems.length > 0 ? "bad" : warned ? "late" : "good",
 		heading: `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`,
@@ -588,7 +592,9 @@ const SENT_PER_CHECK = 10;
 /**
  * The unsent alerts that still say what is so, and lets go of the rest: a late alert other than
  * today's, a run's failures that a later run has put right or told of anew, and, of the run alerts
- * that tell of no failure, all but the newest.
+ * that say every backup was made, all but the newest. One with a warning always stays: no later run
+ * says it again, since each compares with the snapshot before it. The catalog keeps no warnings, so
+ * the subject is what tells them apart.
  */
 async function stillTrue(
 	env: Env,
@@ -607,7 +613,7 @@ async function stillTrue(
 	for (const alert of unsent) {
 		let so = true;
 		if (alert.key.startsWith("late:")) so = alert.key === late;
-		else if (alert.key.startsWith("run:")) {
+		else if (alert.key.startsWith("run:") && !warns(alert.subject)) {
 			const { failures, current } = await runFailures(env.CATALOG, alert.key.slice(4), names);
 			so = failures > 0 ? current > 0 : alert.key === newestRunAlert;
 		}
@@ -615,6 +621,12 @@ async function stillTrue(
 		else await supersedeAlert(env.CATALOG, alert.key, now);
 	}
 	return due;
+}
+
+/** Whether a run's alert warns of something, beside what failed. */
+function warns(subject: string): boolean {
+	// Unverified consistency has a heading of its own.
+	return subject.includes(WITH_A_WARNING) || subject.includes("consistency was not verified");
 }
 
 /**

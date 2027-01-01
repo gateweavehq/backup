@@ -2,7 +2,7 @@ import { introspectWorkflowInstance } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { Repository, retainApart } from "@gateweave/backup-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { checkBackups, deliver, lateAlert, sendAlert } from "../src/alerts";
+import { checkBackups, deliver, lateAlert, runAlert, sendAlert } from "../src/alerts";
 import { R2Store } from "../src/bindings";
 import { failRun, recordAlert } from "../src/catalog";
 import { jobsHealth } from "../src/health";
@@ -494,6 +494,33 @@ describe("an alert is told once, and only while it is so", () => {
 		await checkBackups(settings(), Date.now(), send);
 		await checkBackups(settings(), Date.now() + HOUR, send);
 		expect(await subjects(send)).toEqual(["run:one"]);
+	});
+
+	it("keeps every warning that hasn't gone, also one whose run's failure was put right", async () => {
+		const made = (source: string, more: object = {}) => ({
+			source,
+			status: "ok" as const,
+			snapshot: "s",
+			...more,
+		});
+		const shrunk = { warnings: ["It holds 1 rows, where an earlier one held 100."] };
+		const record = (instance: string, results: Parameters<typeof runAlert>[1]) =>
+			recordAlert(env.CATALOG, runAlert(instance, results, true, new Date()), Date.now());
+		await run("failed", 20 * HOUR, "failed");
+		await run("later", HOUR, "ok");
+		await record("failed", [{ source: "app", status: "failed" }, made("other", shrunk)]);
+		await record("shrunk", [made("app", shrunk)]);
+		await record("unverified", [made("app", { consistencyWarning: { kind: "d1" } })]);
+		await record("plain", [made("app")]);
+		await record("newest", [made("app")]);
+
+		const send = posted();
+		await checkBackups(settings(), Date.now(), send);
+		const { results } = await env.CATALOG.prepare(
+			"SELECT key FROM alert WHERE sent_to = 'superseded'",
+		).all<{ key: string }>();
+		expect(results).toEqual([{ key: "run:plain" }]);
+		expect(send).toHaveBeenCalledTimes(4);
 	});
 
 	it("tells the same lateness once, not every day", async () => {

@@ -133,7 +133,8 @@ is at this section's end.
   nothing else ran, so it went.
 - **Retention:** the newest snapshot, then 7 daily, 4 weekly and 12 monthly by default. Pruning
   forgets manifests first, then deletes the chunks nothing points to. The snapshot a run just made
-  always stays.
+  always stays, and so does the newest that holds something: a snapshot with nothing in it, where an
+  earlier one had something, is never made.
 - **Restore tests.** A run restores the snapshot it made when the source's last passed test is
   `RESTORE_TEST_DAYS` old (30 by default) or it has none, so a failed one is tried again the next
   night. A Durable Object, one per source, reads every file back and checks it, makes the dump's
@@ -168,7 +169,9 @@ is at this section's end.
   one that asks for it (`"alert": true`). The Worker's own cron checks each morning, six hours after
   the nightly run, that every source's newest backup didn't fail, started in the last 26 hours and
   hasn't been going for over 5, and that one succeeded in the last 26 hours, and alerts if not: that
-  catches the runs that never got far enough to send their own, and says again what still fails. If
+  catches the runs that never got far enough to send their own, and says again what still fails. A
+  source that has never run isn't late before its first turn: the catalog keeps when it was first
+  seen. If
   the catalog itself can't be read, the check sends a plain alert straight to the destinations,
   without keeping it, and fails. Each destination is tried on its own, so neither a failing one nor a
   wrong setting of one holds back the other. A source with one object, file or key that can't be
@@ -185,8 +188,8 @@ is at this section's end.
   sender claims it for a minute first, so a run and the morning check can't both send it; a claim
   that was cut off runs out and the next try takes it over. A destination can still get it twice if
   it got it and the note of that was lost, or if one send outlived the claim. One that can't be sent
-  stays there with why, the run ends as it would have, and the morning check tries it again for three
-  days. Its text names sources, snapshots and steps,
+  stays there with why, the run ends as it would have, and the morning check tries it again every day
+  until it goes. Its text names sources, snapshots and steps,
   never data, like the catalog's errors. Opening a Track issue can come through the webhook. When
   `TRACK_EVENTS_URL` and `TRACK_EVENTS_KEY` are set, the same failures also go to Track as source
   events: one signal per source and kind (`backup-failed`, `restore-test-failed`, `backup-late`),

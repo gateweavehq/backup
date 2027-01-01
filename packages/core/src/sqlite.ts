@@ -164,7 +164,11 @@ async function plan(reader: SqlReader): Promise<{ plan: Plan; schema: string }> 
 		}
 	}
 	const named = [...tables, ...virtuals];
-	const infos = await reader.readTogether(named.map((t) => `PRAGMA table_info(${ident(t.name)})`));
+	// D1 refuses a batch of no statements, which a database with no tables would send.
+	const infos =
+		named.length === 0
+			? []
+			: await reader.readTogether(named.map((t) => `PRAGMA table_info(${ident(t.name)})`));
 	named.forEach((table, i) => {
 		table.cols = columns(infos[i] ?? []);
 		if (table.cols.length === 0) throw new DumpError(`${table.name} lists no columns.`);

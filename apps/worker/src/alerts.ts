@@ -3,6 +3,7 @@ import { type AlertItem, type AlertMessage, renderHtml, renderText, when } from 
 import {
 	alertSent,
 	claimAlert,
+	firstSeen,
 	markAlertFailed,
 	markAlertSent,
 	newestRun,
@@ -337,7 +338,8 @@ export function runAlert(
 	];
 	const items = results.map((r): AlertItem => {
 		const { source, consistencyWarning } = r;
-		const withWarning = (detail: string): string => {
+		const withWarning = (plain: string): string => {
+			const detail = [plain, ...(r.warnings ?? [])].join(" ");
 			if (!consistencyWarning) return detail;
 			const affected =
 				consistencyWarning.kind === "d1"
@@ -386,14 +388,17 @@ export function runAlert(
 			detail: withWarning(`${snapshot}${tested}${copied}.`),
 		};
 	});
-	const warned = results.some((r) => r.consistencyWarning);
+	const unverified = results.some((r) => r.consistencyWarning);
+	const warned = unverified || results.some((r) => r.warnings);
 	const testAlert = asked && problems.length === 0 && !warned;
 	const heading =
 		problems.length > 0
 			? problems.join(", and ")
-			: warned
+			: unverified
 				? "point-in-time consistency was not verified"
-				: "every backup was made";
+				: warned
+					? "a backup was made, with a warning"
+					: "every backup was made";
 	const message: AlertMessage = {
 		tone: problems.length > 0 ? "bad" : warned ? "late" : "good",
 		heading: `${heading.charAt(0).toUpperCase()}${heading.slice(1)}`,
@@ -429,8 +434,13 @@ interface SourceLateness {
 async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> {
 	const states: SourceLateness[] = [];
 	for (const { name: source } of parseSources(env.SOURCES)) {
+		const seen = await firstSeen(env.CATALOG, `source:${source}`, now);
 		const run = await newestRun(env.CATALOG, source);
 		if (!run) {
+			if (seen >= now - LATE_MS) {
+				states.push({ source, late: false, label: "New", detail: "Its first backup is due." });
+				continue;
+			}
 			states.push({
 				source,
 				late: true,
@@ -441,8 +451,8 @@ async function sourceLateness(env: Env, now: number): Promise<SourceLateness[]> 
 		}
 		const started = when(run.startedAt);
 		const { lastOk, first } = await runHistory(env.CATALOG, source);
-		// A source that never succeeded counts from its first run.
-		const since = lastOk ?? first ?? run.startedAt;
+		// A source that never succeeded counts from its first run, or from when it was first seen.
+		const since = lastOk ?? Math.min(first ?? run.startedAt, seen);
 		if (run.status === "running" && run.startedAt < now - STUCK_MS) {
 			states.push({
 				source,
@@ -500,10 +510,10 @@ export async function lateAlert(env: Env, now: number): Promise<Alert | undefine
 function alertForLateness(states: SourceLateness[], now: number): Alert | undefined {
 	const late = states.filter(({ late: isLate }) => isLate).map(({ source }) => source);
 	if (late.length === 0) return undefined;
-	const items = states.map(({ source, label, detail }) => ({
+	const items = states.map(({ source, late: isLate, label, detail }) => ({
 		source,
 		label,
-		tone: label === "On time" ? ("good" as const) : ("late" as const),
+		tone: isLate ? ("late" as const) : ("good" as const),
 		detail,
 	}));
 	const day = new Date(now).toISOString().slice(0, 10);
@@ -521,9 +531,6 @@ function alertForLateness(states: SourceLateness[], now: number): Alert | undefi
 		},
 	});
 }
-
-/** How long the daily check keeps trying an alert that didn't go. */
-const RETRY_MS = 3 * 24 * HOUR_MS;
 
 /**
  * Says that the catalog can't be read, straight to the destinations: the catalog is where every
@@ -556,9 +563,9 @@ async function tellWithoutCatalog(env: Env, now: number, send: typeof fetch): Pr
 }
 
 /**
- * The daily check, from the Worker's cron: alerts when backups are late, and sends again the
- * alerts of the last few days that didn't go, such as one a setting kept back that is now fixed.
- * Throws when one doesn't go, so the cron's run shows as failed.
+ * The daily check, from the Worker's cron: alerts when backups are late, and sends again every
+ * alert that didn't go, such as one a setting kept back that is now fixed. Throws when one doesn't
+ * go, so the cron's run shows as failed, and does every day until it has gone.
  */
 export async function checkBackups(env: Env, now: number, send: typeof fetch = fetch) {
 	let ok = false;
@@ -596,7 +603,7 @@ async function check(env: Env, now: number, send: typeof fetch) {
 	let due: Alert[];
 	try {
 		if (late) await recordAlert(env.CATALOG, late, now);
-		due = await unsentAlerts(env.CATALOG, now - RETRY_MS);
+		due = await unsentAlerts(env.CATALOG);
 	} catch (error) {
 		await tellWithoutCatalog(env, now, send);
 		throw error;

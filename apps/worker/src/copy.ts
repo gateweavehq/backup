@@ -159,7 +159,9 @@ export async function pruneCopy(
 ): Promise<CopyPrune> {
 	const copy = await Repository.open(to, masterKey);
 	const names = await copy.snapshots();
-	const { forget } = retainApart(names, await copy.partialSnapshots(names), policy);
+	const partial = await copy.partialSnapshots(names);
+	const held = await copy.lastHolding(names, partial);
+	const forget = retainApart(names, partial, policy).forget.filter((name) => name !== held);
 	let forgotten = 0;
 	let heldSnapshots = 0;
 	for (const name of forget) {

@@ -350,13 +350,12 @@ export async function markAlertFailed(db: D1Database, key: string, error: string
 		.run();
 }
 
-/** The alerts made since `since` that haven't gone, oldest first. */
-export async function unsentAlerts(db: D1Database, since: number): Promise<Alert[]> {
+/** The alerts that haven't gone, oldest first. */
+export async function unsentAlerts(db: D1Database): Promise<Alert[]> {
 	const { results } = await db
 		.prepare(
-			"SELECT key, subject, text, html FROM alert WHERE sent_at IS NULL AND made_at >= ?1 ORDER BY made_at, key",
+			"SELECT key, subject, text, html FROM alert WHERE sent_at IS NULL ORDER BY made_at, key",
 		)
-		.bind(since)
 		.all<Alert & { html: string | null }>();
 	return results.map(({ html, ...alert }) => (html ? { ...alert, html } : alert));
 }
@@ -437,4 +436,24 @@ export async function jobRun(
 		.prepare("SELECT ran_at AS ranAt, ok FROM job_run WHERE name = ?1")
 		.bind(name)
 		.first<{ ranAt: number; ok: number }>();
+}
+
+/**
+ * When `name` (`source:<name>` or `job:<name>`) was first asked about, noting it now if never. 0,
+ * which is long ago, when it isn't noted and can't be, so a catalog that takes no writes hides
+ * nothing.
+ */
+export async function firstSeen(db: D1Database, name: string, now: number): Promise<number> {
+	await db
+		.prepare("INSERT INTO first_seen (name, at) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING")
+		.bind(name, now)
+		.run()
+		.catch(() => {
+			console.error("When something was first seen couldn't be written.");
+		});
+	const at = await db
+		.prepare("SELECT at FROM first_seen WHERE name = ?1")
+		.bind(name)
+		.first<number>("at");
+	return at ?? 0;
 }

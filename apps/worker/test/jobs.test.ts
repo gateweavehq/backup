@@ -517,8 +517,12 @@ describe("an alert is told once, and only while it is so", () => {
 			...more,
 		});
 		const shrunk = { warnings: ["It holds 1 rows, where an earlier one held 100."] };
-		const record = (instance: string, results: Parameters<typeof runAlert>[1]) =>
-			recordAlert(env.CATALOG, runAlert(instance, results, true, new Date()), Date.now());
+		// Each a minute after the one before: a fast machine writes them all in one millisecond.
+		let at = Date.now() - HOUR;
+		const record = (instance: string, results: Parameters<typeof runAlert>[1]) => {
+			at += 60_000;
+			return recordAlert(env.CATALOG, runAlert(instance, results, true, new Date()), at);
+		};
 		await run("failed", 20 * HOUR, "failed");
 		await run("later", HOUR, "ok");
 		await record("failed", [{ source: "app", status: "failed" }, made("other", shrunk)]);
